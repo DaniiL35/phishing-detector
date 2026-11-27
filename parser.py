@@ -74,9 +74,3 @@ def parse_email(path):
         return parse_email_bytes(f.read())
 
 
-if __name__ == "__main__":
-    import sys
-    from pprint import pprint
-
-    path = sys.argv[1] if len(sys.argv) > 1 else "samples/phish_01.eml"
-    pprint(parse_email(path))
