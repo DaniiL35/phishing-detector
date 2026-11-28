@@ -28,13 +28,12 @@ def test_scan_is_saved_and_shows_in_history(client):
     assert res.json()["verdict"] == "Likely phishing"
     assert res.json()["history_saved"] is True
     assert client.get("/api/history").json()[0]["sender_domain"] == "rneridianbank.com"
+    # limit is clamped to 1..100 (a negative LIMIT is an error in postgres)
+    assert len(client.get("/api/history?limit=0").json()) == 1
 
 
-def test_scan_empty_is_400(client):
+def test_scan_empty_is_400_and_too_big_is_413(client, monkeypatch):
     assert client.post("/api/scan", data={"text": "   "}).status_code == 400
-
-
-def test_scan_too_big_is_413(client, monkeypatch):
     monkeypatch.setattr(app_module, "MAX_BYTES", 10)
     res = client.post("/api/scan", files={"file": ("big.eml", b"x" * 11)})
     assert res.status_code == 413
@@ -49,16 +48,12 @@ def test_scan_still_works_when_db_is_down(client, monkeypatch):
     assert res.json()["history_saved"] is False
 
 
-def test_no_database_config_is_an_error(monkeypatch):
+def test_missing_database_config_is_an_error(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("DB_SECRET_ARN", raising=False)
     with pytest.raises(RuntimeError):
         history.check_config()
-
-
-def test_aws_config_without_region_is_an_error(monkeypatch):
     # on AWS terraform passes the region, the app doesn't guess it
-    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("DB_SECRET_ARN", "arn:aws:secretsmanager:eu-north-1:1:secret:x")
     monkeypatch.setenv("DB_HOST", "db.example.com")
     monkeypatch.setenv("DB_NAME", "phishing")

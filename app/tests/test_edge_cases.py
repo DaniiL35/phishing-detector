@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 import detector
-from detector import check_link_text, check_links, check_sender, check_url
+from detector import check_links, check_sender, check_url
 from parser import parse_email_bytes
 
 # skipped tests turn on once that check exists
@@ -25,10 +25,6 @@ def total(findings):
 
 def indicators(findings):
     return [f["indicator"] for f in findings]
-
-
-def link_flagged(text, href):
-    return check_link_text({"text": text, "href": href}) != []
 
 
 def email_from(sender):
@@ -70,17 +66,18 @@ def email_with_attachment(disposition, content_type=b"application/octet-stream")
 # --- Parser ---
 
 
-def test_parser_unknown_charset_does_not_crash():
-    email = parse_email_bytes(
-        b"From: a@example.org\n"
-        b'Content-Type: text/plain; charset="x-foo"\n'
-        b"\n"
-        b"hello http://203.0.113.45/\n"
-    )
-    assert "203.0.113.45" in email["text_body"]
+def test_parser_edge_cases():
+    # x-foo doesn't exist, idna can't skip bad bytes, \xff isn't valid utf-8
+    for charset in [b"x-foo", b"idna", b"utf-8"]:
+        email = parse_email_bytes(
+            b"From: a@example.org\n"
+            b'Content-Type: text/plain; charset="' + charset + b'"\n'
+            b"\n"
+            b"hello \xff http://203.0.113.45/\n"
+        )
+        assert "203.0.113.45" in email["text_body"], charset
 
-
-def test_parser_multipart_attachment_does_not_crash():
+    # an attachment that is multipart itself has no bytes to decode
     email = parse_email_bytes(
         b"From: a@example.org\n"
         b"MIME-Version: 1.0\n"
@@ -103,12 +100,10 @@ def test_parser_multipart_attachment_does_not_crash():
     )
     assert "body" in email["text_body"]
 
-
-def test_parser_from_without_domain_gives_none():
+    # "security@" has no domain
     assert email_from('"PayPal" <security@>')["from_domain"] is None
 
-
-def test_parser_pasted_text_with_colon_keeps_first_line():
+    # pasted text whose first line looks like a header keeps that line
     email = parse_email_bytes(
         b"Note: your account is locked.\n"
         b"Verify now: http://203.0.113.45/login\n"
@@ -121,114 +116,58 @@ def test_parser_pasted_text_with_colon_keeps_first_line():
 # --- Links ---
 
 
-def test_links_uppercase_http_is_found():
+def test_links_edge_cases():
+    # upper case HTTP and www without a scheme are still found
     findings = check_links(email_with_text("Go here: HTTP://203.0.113.45/login"))
     assert total(findings) == 35  # raw ip + http
-
-
-def test_links_www_without_scheme_is_found():
     findings = check_links(email_with_text("Go to www.evil-login.top/verify now"))
     assert "Link uses a risky TLD" in indicators(findings)
 
-
-def test_links_decimal_ip_is_flagged():
-    # 3405803821 = 203.0.113.45, browsers still open it
-    assert "Link uses a raw IP address" in indicators(
-        check_url("http://3405803821/login")
-    )
-
-
-def test_links_domain_starting_with_number_is_not_ip():
-    assert "Link uses a raw IP address" not in indicators(
-        check_url("https://1password.com/")
-    )
-
-
-def test_links_shortener_with_www_is_flagged():
-    assert "Link uses a known URL shortener" in indicators(
-        check_url("https://www.bit.ly/3xYzAbc")
-    )
-
-
-def test_links_domain_ending_in_shortener_name_is_not_flagged():
-    assert "Link uses a known URL shortener" not in indicators(
-        check_url("https://notbit.ly/abc")
-    )
-
-
-def test_links_broken_link_is_reported():
+    # (url, indicator, flagged)
+    cases = [
+        # 3405803821 = 203.0.113.45, browsers still open it
+        ("http://3405803821/login", "Link uses a raw IP address", True),
+        ("https://1password.com/", "Link uses a raw IP address", False),
+        ("https://www.bit.ly/3xYzAbc", "Link uses a known URL shortener", True),
+        ("https://notbit.ly/abc", "Link uses a known URL shortener", False),
+    ]
+    for url, indicator, flagged in cases:
+        assert (indicator in indicators(check_url(url))) == flagged, url
+    # a broken link is reported, not a crash
     assert total(check_url("http://[203.0.113.45/login")) == 10
 
 
-def test_link_text_without_www_is_flagged():
-    assert link_flagged("meridianbank.com/login", "https://login-check.net/x")
-
-
-def test_link_text_normal_sentence_is_not_flagged():
-    assert not link_flagged("View your statement.", "https://login-check.net/x")
-
-
-def test_link_text_bare_domain_same_company_is_not_flagged():
-    assert not link_flagged("meridianbank.com", "https://www.meridianbank.com/login")
-
-
-# --- Sender (brands) ---
+# --- Brands ---
 
 
 @needs_brands
-def test_sender_brand_with_extra_word_is_lookalike():
-    findings = check_sender(email_from('"Support" <help@meridianbank-security.com>'))
-    assert total(findings) == 30
-
-
-@needs_brands
-def test_sender_paypal_with_extra_word_is_lookalike():
-    findings = check_sender(email_from('"Support" <help@paypal-verify.com>'))
-    assert total(findings) == 30
-
-
-@needs_brands
-def test_sender_address_in_display_name_is_flagged():
-    email = email_from('"billing@acme-corp.com" <alerts@evil-mail.com>')
-    assert total(check_sender(email)) == 25
-
-
-@needs_brands
-def test_sender_address_in_display_name_same_domain_is_ok():
+def test_sender_brands():
+    # (sender, points)
+    cases = [
+        # brand with an extra word
+        ('"Support" <help@meridianbank-security.com>', 30),
+        ('"Support" <help@paypal-verify.com>', 30),
+        # an address in the display name
+        ('"billing@acme-corp.com" <alerts@evil-mail.com>', 25),
+        # brand without a space or with a dash
+        ('"MeridianBank" <alerts@evil-mail.com>', 25),
+        ('"Meridian-Bank Support" <alerts@evil-mail.com>', 25),
+    ]
+    for sender, points in cases:
+        assert total(check_sender(email_from(sender))) == points, sender
+    # the brand's real domain is ok
     email = email_from('"alerts@meridianbank.com" <alerts@meridianbank.com>')
     assert check_sender(email) == []
-
-
-@needs_brands
-def test_sender_brand_without_space_is_flagged():
-    findings = check_sender(email_from('"MeridianBank" <alerts@evil-mail.com>'))
-    assert total(findings) == 25
-
-
-@needs_brands
-def test_sender_brand_with_dash_is_flagged():
-    email = email_from('"Meridian-Bank Support" <alerts@evil-mail.com>')
-    assert total(check_sender(email)) == 25
-
-
-@needs_brands
-def test_sender_brand_without_space_real_domain_is_ok():
     email = email_from('"MeridianBank" <alerts@meridianbank.com>')
     assert check_sender(email) == []
 
 
 @needs_brands
-def test_links_brand_on_someone_elses_domain_is_flagged():
+def test_links_brands():
+    # brand on someone else's domain, and a lookalike (rn instead of m)
     assert check_url("https://meridianbank.com.secure-check.com/login") != []
-
-
-@needs_brands
-def test_links_lookalike_domain_is_flagged():
     assert check_url("https://rneridianbank.com/login") != []
-
-
-@needs_brands
-def test_links_real_brand_domains_are_ok():
+    # the real ones
     assert check_url("https://www.meridianbank.com/login") == []
     assert check_url("https://secure.meridianbank.co.il/") == []
 
@@ -245,42 +184,26 @@ def test_wording_zero_width_space_does_not_hide_password():
 
 
 @needs_attachments
-def test_attachments_no_filename_does_not_crash():
+def test_attachments():
+    # no filename, and a jpg declared as image/jpg, are ok
     assert detector.check_attachments(email_with_attachment(b"attachment")) == []
-
-
-@needs_attachments
-def test_attachments_exe_with_its_real_type_is_not_a_mismatch():
-    # mimetypes guesses octet-stream for .exe, that's not a real mismatch
-    email = email_with_attachment(
-        b'attachment; filename="setup.exe"', b"application/x-msdownload"
-    )
-    # only the dangerous extension
-    assert total(detector.check_attachments(email)) == 30
-
-
-@needs_attachments
-def test_attachments_jpg_declared_as_image_jpg_is_ok():
     email = email_with_attachment(b'attachment; filename="photo.jpg"', b"image/jpg")
     assert detector.check_attachments(email) == []
 
-
-@needs_attachments
-def test_attachments_right_to_left_trick():
-    # shows up as "invoiceexe.pdf" in the mail client
+    # mimetypes guesses octet-stream for .exe, that's not a real mismatch,
+    # so only the dangerous extension
+    email = email_with_attachment(
+        b'attachment; filename="setup.exe"', b"application/x-msdownload"
+    )
+    assert total(detector.check_attachments(email)) == 30
+    # windows drops the trailing dot and runs it anyway: dangerous + double extension
+    email = email_with_attachment(b'attachment; filename="invoice.pdf.exe."')
+    assert total(detector.check_attachments(email)) == 50
+    # shows up as "invoiceexe.pdf" in the mail client: dangerous extension + the trick
     email = email_with_attachment(
         b"attachment; filename*=utf-8''invoice%E2%80%AEfdp.exe"
     )
-    # dangerous extension + the trick
     assert len(detector.check_attachments(email)) == 2
-
-
-@needs_attachments
-def test_attachments_trailing_dot_still_exe():
-    # windows drops the trailing dot and runs it anyway
-    email = email_with_attachment(b'attachment; filename="invoice.pdf.exe."')
-    # dangerous + double extension
-    assert total(detector.check_attachments(email)) == 50
 
 
 # --- Web page ---

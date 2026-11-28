@@ -1,4 +1,11 @@
-from detector import CATEGORIES, check_auth, check_link_text, check_links, check_sender
+from detector import (
+    CATEGORIES,
+    analyze,
+    check_auth,
+    check_link_text,
+    check_links,
+    check_sender,
+)
 from parser import parse_email, parse_email_bytes
 
 
@@ -23,66 +30,77 @@ def evidence(findings):
 # --- Link text vs href ---
 
 
-def test_link_text_bank_url_hiding_ip_is_flagged():
-    assert link_flagged(
-        "https://www.meridianbank.com/secure", "http://203.0.113.45/meridian/login"
-    )
+def test_link_text_vs_href():
+    # (visible text, href, flagged)
+    cases = [
+        # bank url in the text, an ip in the href
+        (
+            "https://www.meridianbank.com/secure",
+            "http://203.0.113.45/meridian/login",
+            True,
+        ),
+        ("www.meridianbank.com", "http://203.0.113.45/login", True),
+        # no www is still a domain
+        ("meridianbank.com/login", "https://login-check.net/x", True),
+        ("click here", "https://bit.ly/3xYzAbc", False),
+        # a sentence ending in a dot isn't a domain
+        ("View your statement.", "https://login-check.net/x", False),
+        ("www.meridianbank.com", "https://meridianbank.com/login", False),
+        ("meridianbank.com", "https://www.meridianbank.com/login", False),
+        ("https://www.meridianbank.com/a", "https://www.meridianbank.com/a", False),
+        # other subdomain, same company
+        ("www.meridianbank.com", "https://secure.meridianbank.com/login", False),
+    ]
+    for text, href, flagged in cases:
+        assert link_flagged(text, href) == flagged, (text, href)
 
 
-def test_link_text_click_here_is_not_flagged():
-    assert not link_flagged("click here", "https://bit.ly/3xYzAbc")
+# --- Full sample email ---
 
 
-def test_link_text_www_vs_bare_domain_is_not_flagged():
-    assert not link_flagged("www.meridianbank.com", "https://meridianbank.com/login")
+def test_phish_01():
+    email = parse_email("samples/phish_01.eml")
+    links = check_links(email)
+    assert len(links) == 4
+    assert total(links) == 80
+    sender = check_sender(email)
+    assert len(sender) == 2
+    assert total(sender) == 30
+    assert evidence(check_auth(email)) == ["dkim=none", "dmarc=fail", "spf=fail"]
 
-
-def test_link_text_same_url_is_not_flagged():
-    assert not link_flagged(
-        "https://www.meridianbank.com/a", "https://www.meridianbank.com/a"
-    )
-
-
-def test_link_text_www_text_with_ip_href_is_flagged():
-    assert link_flagged("www.meridianbank.com", "http://203.0.113.45/login")
-
-
-def test_link_text_other_subdomain_same_company_is_not_flagged():
-    assert not link_flagged(
-        "www.meridianbank.com", "https://secure.meridianbank.com/login"
-    )
-
-
-# --- Links on a full email ---
-
-
-def test_links_phish_01():
-    findings = check_links(parse_email("samples/phish_01.eml"))
-    assert len(findings) == 4
-    assert total(findings) == 80
+    # the full report, with 2 more http links in the body
+    email["text_body"] += "\nhttp://b.example.org http://a.example.org\n"
+    findings = analyze(email)["findings"]
+    for f in findings:
+        assert f["category"] in CATEGORIES
+        assert isinstance(f["evidence"], list)
+    # 3 http links are one finding, the points count once
+    http = [f for f in findings if f["indicator"] == "Link uses HTTP instead of HTTPS"]
+    assert len(http) == 1
+    assert http[0]["points"] == 10
+    assert http[0]["evidence"] == sorted(http[0]["evidence"])
+    assert len(http[0]["evidence"]) == 3
 
 
 # --- Sender ---
 
 
-def test_sender_phish_01():
-    findings = check_sender(parse_email("samples/phish_01.eml"))
-    assert len(findings) == 2
-    assert total(findings) == 30
-
-
-def test_sender_no_reply_to_only_flags_return_path():
-    findings = check_sender(parse_email("samples/no_reply_to.eml"))
+def test_sender():
+    # no Reply-To: only the Return-Path is flagged
+    email = parse_email("samples/no_reply_to.eml")
+    assert email["reply_to_domain"] is None
+    findings = check_sender(email)
     assert len(findings) == 1
     assert "Return-Path" in findings[0]["indicator"]
     assert findings[0]["points"] == 10
 
+    # pasted text has no sender, all of it is the body
+    email = parse_email("samples/pasted_body.txt")
+    assert email["from_domain"] is None
+    assert "Verify now" in email["text_body"]
+    assert check_sender(email) == []
 
-def test_sender_pasted_body_has_no_findings():
-    assert check_sender(parse_email("samples/pasted_body.txt")) == []
-
-
-def test_sender_legit_same_company():
+    # a bounce subdomain is the same company
     email = parse_email_bytes(
         b"From: Meridian Bank <notifications@meridianbank.com>\n"
         b"Return-Path: <bounce@bounce.meridianbank.com>\n"
@@ -95,40 +113,18 @@ def test_sender_legit_same_company():
 # --- Auth (SPF / DKIM / DMARC) ---
 
 
-def test_auth_phish_01():
-    findings = check_auth(parse_email("samples/phish_01.eml"))
-    assert evidence(findings) == ["dkim=none", "dmarc=fail", "spf=fail"]
-
-
-def test_auth_all_pass():
-    email = email_with_auth(b"mx.example.org; spf=pass; dkim=pass; dmarc=pass")
-    assert check_auth(email) == []
-
-
-def test_auth_softfail_is_not_fail():
-    email = email_with_auth(
-        b"mx.example.org; spf=softfail smtp.mailfrom=x.com; dkim=pass; dmarc=pass"
-    )
-    assert evidence(check_auth(email)) == ["spf=softfail"]
-
-
-def test_auth_uppercase():
-    email = email_with_auth(b"mx.example.org; SPF=FAIL; dkim=pass")
-    assert evidence(check_auth(email)) == ["spf=fail"]
-
-
-def test_auth_no_header():
-    email = parse_email_bytes(b"From: a@meridianbank.com\n\nhi\n")
-    assert check_auth(email) == []
-
-
-# --- Findings shape ---
-
-
-def test_findings_have_known_category_and_list_evidence():
-    email = parse_email("samples/phish_01.eml")
-    findings = check_links(email) + check_sender(email) + check_auth(email)
-    assert findings != []
-    for f in findings:
-        assert f["category"] in CATEGORIES
-        assert isinstance(f["evidence"], list)
+def test_auth_results():
+    # (Authentication-Results header, what gets flagged)
+    cases = [
+        (b"mx.example.org; spf=pass; dkim=pass; dmarc=pass", []),
+        # softfail isn't fail
+        (
+            b"mx.example.org; spf=softfail smtp.mailfrom=x.com; dkim=pass; dmarc=pass",
+            ["spf=softfail"],
+        ),
+        (b"mx.example.org; SPF=FAIL; dkim=pass", ["spf=fail"]),
+    ]
+    for header, expected in cases:
+        assert evidence(check_auth(email_with_auth(header))) == expected, header
+    # no header at all
+    assert check_auth(parse_email_bytes(b"From: a@meridianbank.com\n\nhi\n")) == []
