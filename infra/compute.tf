@@ -93,8 +93,14 @@ resource "aws_launch_template" "app" {
 resource "aws_autoscaling_group" "app" {
   name = "phishing-detector"
 
-  # wait for the NAT, user data needs internet
-  depends_on = [module.vpc]
+  # nothing references these, but the instances need them at boot:
+  # the NAT (internet), the listener (health checks) and their permissions
+  depends_on = [
+    module.vpc,
+    aws_lb_listener.http,
+    aws_iam_role_policy_attachment.app,
+    aws_iam_role_policy.db_secret,
+  ]
 
   min_size            = 2
   max_size            = 2
@@ -105,6 +111,10 @@ resource "aws_autoscaling_group" "app" {
   # use the ALB health check, not only the EC2 one
   health_check_type         = "ELB"
   health_check_grace_period = 240
+  # apply only finishes when both instances pass the ALB health check
+  wait_for_elb_capacity = 2
+  # a failed launch (e.g. no capacity in one AZ) is retried, don't stop the apply
+  ignore_failed_scaling_activities = true
 
   launch_template {
     id      = aws_launch_template.app.id

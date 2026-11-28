@@ -8,14 +8,15 @@ repo := `terraform -chdir=infra/bootstrap output -raw ecr_repository_url 2>/dev/
 plan:
     terraform -chdir=infra plan -var image_tag={{ tag }}
 
-# create or update the environment
+# create or update the environment (stops right away if the image isn't pushed)
 apply:
-    terraform -chdir=infra apply -var image_tag={{ tag }}
+    aws ecr describe-images --repository-name phishing-detector --image-ids imageTag={{ tag }} > /dev/null
+    terraform -chdir=infra apply -var image_tag={{ tag }} -auto-approve
 
 # create the state bucket and ECR, then connect infra/ to the bucket (once)
 bootstrap:
     terraform -chdir=infra/bootstrap init
-    terraform -chdir=infra/bootstrap apply
+    terraform -chdir=infra/bootstrap apply -auto-approve
     terraform -chdir=infra init -backend-config="bucket=$(terraform -chdir=infra/bootstrap output -raw state_bucket)"
 
 # build the image and push it to ECR
@@ -26,7 +27,11 @@ push:
 
 # delete the environment (bootstrap stays)
 destroy:
-    terraform -chdir=infra destroy -var image_tag={{ tag }}
+    terraform -chdir=infra destroy -var image_tag={{ tag }} -auto-approve
+
+# delete the state bucket and ECR too, runs destroy first (only at the very end)
+destroy-bootstrap: destroy
+    terraform -chdir=infra/bootstrap destroy -auto-approve
 
 # after destroy, this should print nothing
 check-destroyed:
