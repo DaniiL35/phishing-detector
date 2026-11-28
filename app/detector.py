@@ -5,7 +5,8 @@ from urllib.parse import urlparse
 import tldextract
 from bs4 import BeautifulSoup
 
-URL_PATTERN = r"https?://[^\s<>\"']+"
+URL_PATTERN = r"\b(?:https?://|www\.)[^\s<>\"']+"
+LOOKS_LIKE_DOMAIN = r"^[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$"
 SHORTENERS = {
     "bit.ly",
     "tinyurl.com",
@@ -48,6 +49,8 @@ AUTH_RULES = [
     ("dkim", "none", 5, "Email isn't signed (no DKIM)"),
     ("dmarc", "fail", 20, "Sender's domain couldn't be verified (DMARC fail)"),
 ]
+SUSPICIOUS_FROM = 30
+PHISHING_FROM = 60
 EXTRACT = tldextract.TLDExtract(suffix_list_urls=())  # use the built-in list
 
 
@@ -65,9 +68,13 @@ def finding(category, indicator, points, evidence):
 
 
 def is_ip(host):
-    """True if host is an IP address (IPv4 or IPv6)."""
+    """True if host is an IP address (IPv4 or IPv6), also the one number form."""
     try:
-        ipaddress.ip_address(host)
+        if host.isdigit():
+            # browsers open http://3405803821/ as 203.0.113.45
+            ipaddress.IPv4Address(int(host))
+        else:
+            ipaddress.ip_address(host)
         return True
     except ValueError:
         return False
@@ -118,13 +125,15 @@ def clean_url(url):
 
 
 def extract_urls(text):
-    """Find http/https links in plain text."""
+    """Find http(s):// and www. links in plain text."""
     if text is None:
         return []
 
     clean_urls = []
-    for url in re.findall(URL_PATTERN, text):
+    for url in re.findall(URL_PATTERN, text, re.IGNORECASE):
         url = clean_url(url)
+        if url.lower().startswith("www."):
+            url = "http://" + url
         clean_urls.append(url)
     return clean_urls
 
@@ -144,10 +153,11 @@ def extract_html_links(html):
 
 
 def get_host(text):
-    """Hostname from a URL, or None."""
+    """Hostname from a URL or from text that looks like a domain, or None."""
     if text is None:
         return None
-    if text.lower().startswith("www."):  # urlparse needs the http:// part
+    # urlparse needs the http:// part
+    if re.match(LOOKS_LIKE_DOMAIN, text, re.IGNORECASE):
         text = "http://" + text
     parsed = safe_urlparse(text)
     if parsed is None:
@@ -160,7 +170,7 @@ def check_url(url):
     findings = []
     parsed = safe_urlparse(url)
     if parsed is None:
-        return findings
+        return [finding("Links", "Link could not be parsed", 10, [url])]
     host = parsed.hostname
 
     if host is None:
@@ -170,7 +180,7 @@ def check_url(url):
         findings.append(finding("Links", "Link uses a raw IP address", 25, [url]))
     if parsed.scheme == "http":
         findings.append(finding("Links", "Link uses HTTP instead of HTTPS", 10, [url]))
-    if host in SHORTENERS:
+    if registered_domain(host) in SHORTENERS:
         findings.append(finding("Links", "Link uses a known URL shortener", 15, [url]))
     if any(host.endswith("." + tld) for tld in RISKY_TLDS):
         findings.append(finding("Links", "Link uses a risky TLD", 15, [url]))
@@ -269,3 +279,30 @@ def check_auth(email):
         if re.search(rf"\b{token}\b", auth):
             findings.append(finding("Sender", message, points, [token]))
     return findings
+
+
+# --- Scoring ---
+
+
+def verdict_for(score):
+    """0-29 Low risk, 30-59 Suspicious, 60+ Likely phishing."""
+    if score >= PHISHING_FROM:
+        return "Likely phishing"
+    if score >= SUSPICIOUS_FROM:
+        return "Suspicious"
+    return "Low risk"
+
+
+def analyze(email):
+    """Run every check and build the report."""
+    findings = check_links(email) + check_sender(email) + check_auth(email)
+    findings.sort(key=lambda f: f["points"], reverse=True)
+    score = min(sum(f["points"] for f in findings), 100)
+    return {
+        "score": score,
+        "verdict": verdict_for(score),
+        "findings": findings,
+        "subject": email["subject"],
+        "from_name": email["from_name"],
+        "from_domain": email["from_domain"],
+    }

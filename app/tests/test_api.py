@@ -1,0 +1,56 @@
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+# app reads these when it's imported
+os.environ["SERVED_BY"] = "test"
+os.environ["DATABASE_URL"] = "sqlite://"
+
+import app as app_module  # noqa: E402
+import history  # noqa: E402
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/test.db")
+    monkeypatch.setattr(history, "_engine", None)
+    return TestClient(app_module.app)
+
+
+def scan_phish_01(client):
+    with open("samples/phish_01.eml", "rb") as f:
+        return client.post("/api/scan", files={"file": ("phish_01.eml", f)})
+
+
+def test_scan_is_saved_and_shows_in_history(client):
+    res = scan_phish_01(client)
+    assert res.json()["verdict"] == "Likely phishing"
+    assert res.json()["history_saved"] is True
+    assert client.get("/api/history").json()[0]["sender_domain"] == "rneridianbank.com"
+
+
+def test_scan_empty_is_400(client):
+    assert client.post("/api/scan", data={"text": "   "}).status_code == 400
+
+
+def test_scan_too_big_is_413(client, monkeypatch):
+    monkeypatch.setattr(app_module, "MAX_BYTES", 10)
+    res = client.post("/api/scan", files={"file": ("big.eml", b"x" * 11)})
+    assert res.status_code == 413
+
+
+def test_scan_still_works_when_db_is_down(client, monkeypatch):
+    # nothing listens on port 1
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://x:y@127.0.0.1:1/none")
+    monkeypatch.setattr(history, "_engine", None)
+    res = scan_phish_01(client)
+    assert res.status_code == 200
+    assert res.json()["history_saved"] is False
+
+
+def test_no_database_config_is_an_error(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("DB_SECRET_ARN", raising=False)
+    with pytest.raises(RuntimeError):
+        history.check_config()

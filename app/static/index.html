@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phishing Detector</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  textarea { width: 100%; height: 150px; font-family: monospace; }
+  table { width: 100%; border-collapse: collapse; margin-top: .5rem; font-size: .9rem; }
+  th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; vertical-align: top; }
+  #verdict { padding: .8rem 1rem; border-radius: 6px; font-weight: bold; margin-top: 1rem; }
+  .low { background: #e3f6e8; color: #145a2a; }
+  .suspicious { background: #fff4d6; color: #7a5300; }
+  .phishing { background: #fde2e2; color: #8a1414; }
+  .hidden { display: none; }
+  #error { color: #8a1414; }
+  footer { margin-top: 2rem; color: #777; font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>Phishing Detector</h1>
+
+<form id="scan-form">
+  <p>Upload an email (.eml or .txt): <input type="file" id="file" accept=".eml,.txt"></p>
+  <p>or paste it here:</p>
+  <textarea id="text"></textarea>
+  <p><button type="submit">Scan</button> <span id="error"></span></p>
+</form>
+
+<section id="result" class="hidden">
+  <div id="verdict"></div>
+  <table>
+    <thead><tr><th>Points</th><th>Category</th><th>Indicator</th><th>Evidence</th></tr></thead>
+    <tbody id="findings"></tbody>
+  </table>
+</section>
+
+<h2>History</h2>
+<table>
+  <thead><tr><th>Time</th><th>Source</th><th>Sender</th><th>Score</th><th>Verdict</th><th>Served by</th></tr></thead>
+  <tbody id="history"></tbody>
+</table>
+
+<footer id="footer"></footer>
+
+<script>
+// textContent only: all of this comes from the email (stored xss)
+function addCell(row, value) {
+  const td = document.createElement("td");
+  td.textContent = value ?? "";
+  row.appendChild(td);
+}
+
+function verdictClass(verdict) {
+  if (verdict === "Likely phishing") return "phishing";
+  if (verdict === "Suspicious") return "suspicious";
+  return "low";
+}
+
+function showReport(report) {
+  const verdict = document.getElementById("verdict");
+  verdict.className = verdictClass(report.verdict);
+  verdict.textContent = `${report.verdict} (score ${report.score}/100)`;
+
+  const body = document.getElementById("findings");
+  body.replaceChildren();
+  for (const f of report.findings) {
+    const row = body.insertRow();
+    addCell(row, "+" + f.points);
+    addCell(row, f.category);
+    addCell(row, f.indicator);
+    addCell(row, f.evidence.join(", "));
+  }
+  document.getElementById("result").classList.remove("hidden");
+  document.getElementById("footer").textContent = "served by " + report.served_by;
+}
+
+async function loadHistory() {
+  const body = document.getElementById("history");
+  body.replaceChildren();
+  const res = await fetch("/api/history");
+  if (!res.ok) {
+    addCell(body.insertRow(), "History is not available right now");
+    return;
+  }
+  for (const scan of await res.json()) {
+    const row = body.insertRow();
+    addCell(row, new Date(scan.scanned_at).toLocaleString());
+    addCell(row, scan.source);
+    addCell(row, scan.sender_domain);
+    addCell(row, scan.score);
+    addCell(row, scan.verdict);
+    addCell(row, scan.served_by);
+  }
+}
+
+document.getElementById("scan-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const error = document.getElementById("error");
+  error.textContent = "";
+
+  const form = new FormData();
+  const file = document.getElementById("file").files[0];
+  const text = document.getElementById("text").value;
+  if (file) form.append("file", file);
+  else if (text.trim()) form.append("text", text);
+  else { error.textContent = "Pick a file or paste an email first"; return; }
+
+  const res = await fetch("/api/scan", { method: "POST", body: form });
+  const report = await res.json();
+  if (!res.ok) { error.textContent = report.detail; return; }
+  showReport(report);
+  loadHistory();
+});
+
+loadHistory();
+</script>
+</body>
+</html>
