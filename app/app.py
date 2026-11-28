@@ -1,6 +1,5 @@
 import logging
 import os
-import urllib.request
 from pathlib import Path
 from typing import Annotated
 
@@ -21,30 +20,8 @@ DB_ERRORS = (SQLAlchemyError, BotoCoreError, ClientError)
 PAGE = Path(__file__).parent / "static" / "index.html"
 
 
-def instance_info():
-    """'i-0abc... (eu-north-1a)' on EC2, 'local' anywhere else. Uses IMDSv2."""
-    base = "http://169.254.169.254/latest"
-    try:
-        req = urllib.request.Request(
-            f"{base}/api/token",
-            method="PUT",
-            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
-        )
-        token = urllib.request.urlopen(req, timeout=1).read().decode()
-
-        def get(path):
-            req = urllib.request.Request(
-                f"{base}/meta-data/{path}", headers={"X-aws-ec2-metadata-token": token}
-            )
-            return urllib.request.urlopen(req, timeout=1).read().decode()
-
-        return f"{get('instance-id')} ({get('placement/availability-zone')})"
-    except OSError:
-        return "local"
-
-
-# tests set SERVED_BY so there's no metadata call
-SERVED_BY = os.environ.get("SERVED_BY") or instance_info()
+# set by the EC2 user data (instance id + AZ), shows which instance answered
+SERVED_BY = os.environ.get("SERVED_BY", "local")
 
 check_config()
 app = FastAPI(title="Phishing Detector")

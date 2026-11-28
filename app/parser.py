@@ -87,6 +87,7 @@ def parse_email_bytes(data):
         return pasted_text(data)
 
     sender = get_address(msg["From"])
+    subject = msg["Subject"]
     auth = msg["Authentication-Results"]
 
     return {
@@ -94,7 +95,8 @@ def parse_email_bytes(data):
         "from_domain": get_domain(msg["From"]),
         "reply_to_domain": get_domain(msg["Reply-To"]),
         "return_path_domain": get_return_path_domain(msg["Return-Path"]),
-        "subject": msg["Subject"],
+        # str() so it's a plain string and not a header object
+        "subject": str(subject) if subject is not None else None,
         "auth_results": " ".join(auth.split()) if auth else None,
         "text_body": get_body_text(msg, "plain"),
         "html_body": get_body_text(msg, "html"),

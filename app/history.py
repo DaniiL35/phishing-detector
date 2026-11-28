@@ -46,7 +46,6 @@ def check_config():
 
 def database_url():
     """DATABASE_URL if it's set, otherwise RDS with the password from Secrets Manager."""
-    check_config()
     if os.environ.get("DATABASE_URL"):
         return os.environ["DATABASE_URL"]
     client = boto3.client(
@@ -74,9 +73,8 @@ def get_engine():
         url = sa.make_url(database_url())
         connect_args = {}
         if url.get_backend_name() == "postgresql":
-            connect_args = {
-                "connect_timeout": 3
-            }  # a dead database shouldn't hang the scan
+            # a dead database shouldn't hang the scan
+            connect_args = {"connect_timeout": 3}
         engine = sa.create_engine(url, pool_pre_ping=True, connect_args=connect_args)
         try:
             metadata.create_all(engine)
@@ -87,14 +85,13 @@ def get_engine():
 
 
 def save_scan(report, source, served_by):
-    """Save one scan, returns its id."""
-    subject = report["subject"]
+    """Save one scan to the database."""
     with get_engine().begin() as conn:
-        result = conn.execute(
+        conn.execute(
             scans.insert().values(
                 scanned_at=datetime.now(timezone.utc),
                 source=source,
-                subject=None if subject is None else str(subject),
+                subject=report["subject"],
                 sender_domain=registered_domain(report["from_domain"]),
                 score=report["score"],
                 verdict=report["verdict"],
@@ -102,7 +99,6 @@ def save_scan(report, source, served_by):
                 served_by=served_by,
             )
         )
-        return result.inserted_primary_key[0]
 
 
 def load_history(limit=20):
