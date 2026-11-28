@@ -12,45 +12,35 @@ locals {
   alb = aws_lb.app.arn_suffix
   tg  = aws_lb_target_group.app.arn_suffix
   asg = aws_autoscaling_group.app.name
+
+  parse_scan = "SOURCE '${aws_cloudwatch_log_group.app.name}' | parse @message \"verdict=* score=* served_by=* (*)\" as verdict, score, instance, az | filter ispresent(verdict)"
 }
 
-# one widget per question from the assignment
 resource "aws_cloudwatch_dashboard" "main" {
   dashboard_name = "phishing-detector"
 
   dashboard_body = jsonencode({
+    start = "-PT1H"
     widgets = [
+      # healthy and unhealthy targets, plus EC2's own status check
       {
         type   = "metric"
         width  = 8
         height = 6
         properties = {
-          title  = "Are the instances healthy?"
-          region = "eu-north-1"
-          stat   = "Minimum"
-          period = 60
+          title     = "Are the instances healthy?"
+          region    = "eu-north-1"
+          view      = "singleValue"
+          sparkline = true
+          period    = 60
           metrics = [
-            ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb],
-            ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb],
-            # EC2's own check (hardware and OS), 1 = failed
-            [{ id = "status", expression = "SEARCH('{AWS/EC2,InstanceId} MetricName=\"StatusCheckFailed\"', 'Maximum', 60)" }],
+            ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb, { label = "Healthy", stat = "Minimum", color = "#2ca02c" }],
+            ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb, { label = "Unhealthy", stat = "Maximum", color = "#d62728" }],
+            ["AWS/EC2", "StatusCheckFailed", "AutoScalingGroupName", local.asg, { label = "Status check failed", stat = "Maximum", color = "#ff7f0e" }],
           ]
         }
       },
-      {
-        type   = "metric"
-        width  = 8
-        height = 6
-        properties = {
-          title  = "CPU % per instance"
-          region = "eu-north-1"
-          # one line per instance, an average of both would hide a busy one
-          # (SEARCH sees every instance in the region, here that's only ours)
-          metrics = [
-            [{ id = "cpu", expression = "SEARCH('{AWS/EC2,InstanceId} MetricName=\"CPUUtilization\"', 'Average', 300)" }],
-          ]
-        }
-      },
+      # memory and disk use from the CloudWatch agent
       {
         type   = "metric"
         width  = 8
@@ -58,59 +48,105 @@ resource "aws_cloudwatch_dashboard" "main" {
         properties = {
           title  = "Memory and disk %"
           region = "eu-north-1"
+          view   = "gauge"
           stat   = "Average"
           period = 60
+          yAxis  = { left = { min = 0, max = 100 } }
           metrics = [
-            ["CWAgent", "mem_used_percent", "AutoScalingGroupName", local.asg],
-            ["CWAgent", "disk_used_percent", "AutoScalingGroupName", local.asg],
+            ["CWAgent", "mem_used_percent", "AutoScalingGroupName", local.asg, { label = "Memory" }],
+            ["CWAgent", "disk_used_percent", "AutoScalingGroupName", local.asg, { label = "Disk /" }],
           ]
         }
       },
+      # one CPU gauge per running instance
       {
         type   = "metric"
         width  = 8
         height = 6
         properties = {
-          title  = "Requests to the load balancer"
+          title  = "CPU % per instance"
           region = "eu-north-1"
-          stat   = "Sum"
-          period = 60
+          view   = "gauge"
+          period = 300
+          yAxis  = { left = { min = 0, max = 100 } }
           metrics = [
-            ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", local.alb],
+            [{ id = "cpu", expression = "SELECT AVG(CPUUtilization) FROM SCHEMA(\"AWS/EC2\", InstanceId) GROUP BY InstanceId" }],
           ]
         }
       },
+      # requests, app errors and response time in the selected time range
       {
         type   = "metric"
         width  = 8
         height = 6
         properties = {
-          title  = "Succeeding or failing?"
-          region = "eu-north-1"
-          stat   = "Sum"
-          period = 60
+          title                = "Traffic in the time range"
+          region               = "eu-north-1"
+          view                 = "singleValue"
+          setPeriodToTimeRange = true
           metrics = [
-            ["AWS/ApplicationELB", "HTTPCode_Target_2XX_Count", "LoadBalancer", local.alb],
-            ["AWS/ApplicationELB", "HTTPCode_Target_4XX_Count", "LoadBalancer", local.alb],
-            ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", local.alb],
-            ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", local.alb],
+            ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", local.alb, { label = "Requests", stat = "Sum" }],
+            ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", local.alb, { label = "5XX from the app", stat = "Sum", color = "#d62728" }],
+            ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.alb, { label = "Avg response (s)", stat = "Average" }],
           ]
         }
       },
+      # share of 2XX / 4XX / 5XX responses (4XX is mostly bots)
       {
         type   = "metric"
         width  = 8
         height = 6
         properties = {
-          title  = "Response time (s)"
-          region = "eu-north-1"
-          stat   = "Average"
-          period = 60
+          title                = "Succeeding or failing?"
+          region               = "eu-north-1"
+          view                 = "pie"
+          setPeriodToTimeRange = true
+          stat                 = "Sum"
           metrics = [
-            ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.alb],
+            ["AWS/ApplicationELB", "HTTPCode_Target_2XX_Count", "LoadBalancer", local.alb, { label = "2XX ok", color = "#2ca02c" }],
+            ["AWS/ApplicationELB", "HTTPCode_Target_4XX_Count", "LoadBalancer", local.alb, { label = "4XX client error", color = "#ff7f0e" }],
+            ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", local.alb, { label = "5XX from the app", color = "#d62728" }],
+            ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", local.alb, { label = "5XX from the load balancer", color = "#9467bd" }],
           ]
         }
       },
+      # scans by verdict, from the app's "scan verdict=..." log lines
+      {
+        type   = "log"
+        width  = 8
+        height = 6
+        properties = {
+          title  = "Scans by verdict"
+          region = "eu-north-1"
+          view   = "pie"
+          query  = "${local.parse_scan} | stats count(*) as scans by verdict"
+        }
+      },
+      # scans per instance, shows the load balancer splitting the work
+      {
+        type   = "log"
+        width  = 8
+        height = 6
+        properties = {
+          title  = "Scans per instance"
+          region = "eu-north-1"
+          view   = "bar"
+          query  = "${local.parse_scan} | stats count(*) as scans by instance"
+        }
+      },
+      # error, warning and traceback lines from the app
+      {
+        type   = "log"
+        width  = 16
+        height = 6
+        properties = {
+          title  = "Errors and warnings"
+          region = "eu-north-1"
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.app.name}' | fields @timestamp, @logStream, @message | filter @message like /(?i)error|warning|exception|traceback/ | sort @timestamp desc | limit 20"
+        }
+      },
+      # latest app logs without the /health checks
       {
         type   = "log"
         width  = 24
@@ -119,7 +155,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "App logs"
           region = "eu-north-1"
           view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.app.name}' | fields @timestamp, @logStream, @message | sort @timestamp desc | limit 20"
+          query  = "SOURCE '${aws_cloudwatch_log_group.app.name}' | fields @timestamp, @logStream, @message | filter @message not like \"GET /health\" | sort @timestamp desc | limit 20"
         }
       },
     ]
