@@ -1,0 +1,40 @@
+#!/bin/bash
+# runs once at boot, log: /var/log/cloud-init-output.log
+set -euo pipefail
+
+dnf install -y docker amazon-cloudwatch-agent amazon-ecr-credential-helper
+systemctl enable --now docker
+
+# ecr login with the instance role
+mkdir -p /root/.docker
+echo '{"credsStore": "ecr-login"}' > /root/.docker/config.json
+
+# memory and disk metrics ($${..} is escaped for terraform)
+cat > /etc/cloudwatch-agent.json <<'EOF'
+{
+  "metrics": {
+    "append_dimensions": { "AutoScalingGroupName": "$${aws:AutoScalingGroupName}" },
+    "aggregation_dimensions": [["AutoScalingGroupName"]],
+    "metrics_collected": {
+      "mem": { "measurement": ["mem_used_percent"] },
+      "disk": { "measurement": ["used_percent"], "resources": ["/"] }
+    }
+  }
+}
+EOF
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/etc/cloudwatch-agent.json
+
+INSTANCE_ID=$(cloud-init query v1.instance_id)
+AZ=$(cloud-init query v1.availability_zone)
+
+docker run -d --name app --restart always -p 8000:8000 \
+  --log-driver awslogs \
+  --log-opt awslogs-region=eu-north-1 \
+  --log-opt awslogs-group=${log_group} \
+  --log-opt awslogs-stream="$INSTANCE_ID" \
+  -e SERVED_BY="$INSTANCE_ID ($AZ)" \
+  -e AWS_REGION=eu-north-1 \
+  -e DB_HOST=${db_host} \
+  -e DB_NAME=${db_name} \
+  -e DB_SECRET_ARN=${db_secret_arn} \
+  ${image}
