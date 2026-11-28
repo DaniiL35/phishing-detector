@@ -32,6 +32,8 @@ resource "aws_cloudwatch_dashboard" "main" {
           metrics = [
             ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb],
             ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb],
+            # EC2's own check (hardware and OS), 1 = failed
+            [{ id = "status", expression = "SEARCH('{AWS/EC2,InstanceId} MetricName=\"StatusCheckFailed\"', 'Maximum', 60)" }],
           ]
         }
       },
@@ -40,12 +42,12 @@ resource "aws_cloudwatch_dashboard" "main" {
         width  = 8
         height = 6
         properties = {
-          title  = "CPU %"
+          title  = "CPU % per instance"
           region = "eu-north-1"
-          stat   = "Average"
-          period = 300
+          # one line per instance, an average of both would hide a busy one
+          # (SEARCH sees every instance in the region, here that's only ours)
           metrics = [
-            ["AWS/EC2", "CPUUtilization", "AutoScalingGroupName", local.asg],
+            [{ id = "cpu", expression = "SEARCH('{AWS/EC2,InstanceId} MetricName=\"CPUUtilization\"', 'Average', 300)" }],
           ]
         }
       },
