@@ -1,8 +1,7 @@
 [project]
 name = "phishing-detector"
 version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
+description = "Scans an email for phishing signs and gives it a risk score"
 requires-python = ">=3.14"
 dependencies = [
     "beautifulsoup4>=4.15.0",

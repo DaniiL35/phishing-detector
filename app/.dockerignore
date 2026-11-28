@@ -5,8 +5,5 @@ __pycache__
 history.db
 .env
 tests
-build
-*.egg-info
-justfile
 Dockerfile
 .dockerignore
