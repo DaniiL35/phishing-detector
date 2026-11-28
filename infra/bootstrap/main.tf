@@ -1,4 +1,4 @@
-# state bucket and ECR, they stay when infra/ is destroyed
+# state bucket, ECR and the alert email, they stay when infra/ is destroyed
 # local state on purpose, the bucket doesn't exist yet
 
 terraform {
