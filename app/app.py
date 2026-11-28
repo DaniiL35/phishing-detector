@@ -26,12 +26,16 @@ def instance_info():
     base = "http://169.254.169.254/latest"
     try:
         req = urllib.request.Request(
-            f"{base}/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}
+            f"{base}/api/token",
+            method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
         )
         token = urllib.request.urlopen(req, timeout=1).read().decode()
 
         def get(path):
-            req = urllib.request.Request(f"{base}/meta-data/{path}", headers={"X-aws-ec2-metadata-token": token})
+            req = urllib.request.Request(
+                f"{base}/meta-data/{path}", headers={"X-aws-ec2-metadata-token": token}
+            )
             return urllib.request.urlopen(req, timeout=1).read().decode()
 
         return f"{get('instance-id')} ({get('placement/availability-zone')})"
@@ -69,7 +73,9 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
         raise HTTPException(400, "Upload a file or paste the email text")
 
     if len(data) > MAX_BYTES:
-        raise HTTPException(413, f"The email is bigger than {MAX_BYTES // (1024 * 1024)} MB")
+        raise HTTPException(
+            413, f"The email is bigger than {MAX_BYTES // (1024 * 1024)} MB"
+        )
     if not data.strip():
         raise HTTPException(400, "The email is empty")
 
@@ -83,7 +89,12 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
         report["history_saved"] = False
 
     # never log the email itself
-    log.info("scan verdict=%s score=%s served_by=%s", report["verdict"], report["score"], SERVED_BY)
+    log.info(
+        "scan verdict=%s score=%s served_by=%s",
+        report["verdict"],
+        report["score"],
+        SERVED_BY,
+    )
     return report
 
 

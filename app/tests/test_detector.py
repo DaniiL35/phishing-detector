@@ -131,7 +131,6 @@ def test_auth_no_header():
 
 
 def test_findings_have_known_category_and_list_evidence():
-    # a typo like "sender" would make a 6th group on the page
     email = parse_email("samples/phish_01.eml")
     findings = check_links(email) + check_sender(email) + check_auth(email)
     assert findings != []

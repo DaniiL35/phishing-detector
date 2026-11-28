@@ -34,7 +34,9 @@ def check_config():
     if os.environ.get("DB_SECRET_ARN"):
         missing = [name for name in ("DB_HOST", "DB_NAME") if not os.environ.get(name)]
         if missing:
-            raise RuntimeError(f"DB_SECRET_ARN is set but {', '.join(missing)} is missing")
+            raise RuntimeError(
+                f"DB_SECRET_ARN is set but {', '.join(missing)} is missing"
+            )
         return
     raise RuntimeError(
         "No database configured. Set DATABASE_URL (locally: sqlite:///history.db) "
@@ -47,8 +49,12 @@ def database_url():
     check_config()
     if os.environ.get("DATABASE_URL"):
         return os.environ["DATABASE_URL"]
-    client = boto3.client("secretsmanager", region_name=os.environ.get("AWS_REGION", "eu-north-1"))
-    secret = json.loads(client.get_secret_value(SecretId=os.environ["DB_SECRET_ARN"])["SecretString"])
+    client = boto3.client(
+        "secretsmanager", region_name=os.environ.get("AWS_REGION", "eu-north-1")
+    )
+    secret = json.loads(
+        client.get_secret_value(SecretId=os.environ["DB_SECRET_ARN"])["SecretString"]
+    )
     # URL.create and not an f-string: a generated password can have @ or / in it
     return sa.URL.create(
         "postgresql+psycopg",
@@ -68,7 +74,9 @@ def get_engine():
         url = sa.make_url(database_url())
         connect_args = {}
         if url.get_backend_name() == "postgresql":
-            connect_args = {"connect_timeout": 3}  # a dead database shouldn't hang the scan
+            connect_args = {
+                "connect_timeout": 3
+            }  # a dead database shouldn't hang the scan
         engine = sa.create_engine(url, pool_pre_ping=True, connect_args=connect_args)
         try:
             metadata.create_all(engine)

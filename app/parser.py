@@ -2,7 +2,6 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
 
-# a real email has at least one of these, pasted text usually has none
 REAL_HEADERS = ["From", "To", "Subject", "Date", "Received", "Message-ID"]
 
 
@@ -18,7 +17,7 @@ def get_domain(header):
     address = get_address(header)
     if address is None:
         return None
-    return address.domain or None  # "security@" has domain '', not None
+    return address.domain or None  # "security@" gives ''
 
 
 def get_return_path_domain(header):
@@ -28,7 +27,7 @@ def get_return_path_domain(header):
     address = parseaddr(header)[1]  # '<bounce@x.com>' -> 'bounce@x.com'
     if "@" not in address:
         return None
-    return address.split("@")[1] or None  # 'bounce@x.com' -> 'x.com', 'bounce@' -> None
+    return address.split("@")[1] or None  # 'bounce@x.com' -> 'x.com'
 
 
 def get_body_text(msg, kind):
@@ -39,7 +38,7 @@ def get_body_text(msg, kind):
     try:
         return part.get_content()
     except LookupError:
-        # unknown charset (like charset="x-foo"), so decode the raw bytes as utf-8 instead
+        # unknown charset, like charset="x-foo"
         raw = part.get_payload(decode=True) or b""
         return raw.decode("utf-8", errors="replace")
 
@@ -48,8 +47,7 @@ def get_attachments(msg):
     """List of attachments, one small dict per file."""
     attachments = []
     for att in msg.iter_attachments():
-        # raw bytes, no text decoding, so a bad charset can't crash it.
-        # it's None for multipart parts and forwarded emails
+        # None for multipart parts
         data = att.get_payload(decode=True) or b""
         attachments.append(
             {
@@ -85,7 +83,6 @@ def parse_email_bytes(data):
     """Parse raw email bytes (from a file or a web upload) into a dict."""
     msg = BytesParser(policy=policy.default).parsebytes(data)
 
-    # "Note: your account is locked." would become a header called Note and never get scanned
     if not looks_like_email(msg):
         return pasted_text(data)
 

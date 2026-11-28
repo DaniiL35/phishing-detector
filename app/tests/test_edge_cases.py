@@ -6,9 +6,7 @@ import detector
 from detector import check_link_text, check_links, check_sender, check_url
 from parser import parse_email_bytes
 
-# edge cases we found that the code doesn't handle yet.
-# some of these fail on purpose until I fix them, the rest are skipped
-# until that lesson is written.
+# skipped tests turn on once that check exists
 
 needs_brands = pytest.mark.skipif(
     not hasattr(detector, "KNOWN_BRANDS"), reason="lesson 3 brands not done yet"
@@ -107,12 +105,10 @@ def test_parser_multipart_attachment_does_not_crash():
 
 
 def test_parser_from_without_domain_gives_none():
-    # was '' instead of None, so the "is None" checks missed it
     assert email_from('"PayPal" <security@>')["from_domain"] is None
 
 
 def test_parser_pasted_text_with_colon_keeps_first_line():
-    # "Note:" looks like a header so the parser was eating this line
     email = parse_email_bytes(
         b"Note: your account is locked.\n"
         b"Verify now: http://203.0.113.45/login\n"
@@ -161,7 +157,6 @@ def test_links_domain_ending_in_shortener_name_is_not_flagged():
 
 
 def test_links_broken_link_is_reported():
-    # a link that breaks urlparse is suspicious by itself (10 points)
     assert total(check_url("http://[203.0.113.45/login")) == 10
 
 
@@ -195,7 +190,6 @@ def test_sender_paypal_with_extra_word_is_lookalike():
 
 @needs_brands
 def test_sender_address_in_display_name_is_flagged():
-    # the name shows a real looking address but the mail comes from somewhere else
     assert (
         total(
             check_sender(email_from('"billing@acme-corp.com" <alerts@evil-mail.com>'))
@@ -321,8 +315,7 @@ def test_attachments_trailing_dot_and_space_still_exe():
     not Path("static/index.html").exists(), reason="page not written yet"
 )
 def test_page_does_not_use_innerhtml():
-    # subject, filenames etc come from the attacker and get saved in the db,
-    # so innerHTML would be stored xss. use textContent
+    # stored xss: the page must use textContent
     assert "innerHTML" not in Path("static/index.html").read_text()
 
 
