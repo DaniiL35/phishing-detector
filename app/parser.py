@@ -2,6 +2,9 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
 
+# a real email has at least one of these, pasted text usually has none
+REAL_HEADERS = ["From", "To", "Subject", "Date", "Received", "Message-ID"]
+
 
 def get_address(header):
     """First address in an address header (an Address object), or None if missing or empty."""
@@ -15,17 +18,17 @@ def get_domain(header):
     address = get_address(header)
     if address is None:
         return None
-    return address.domain
+    return address.domain or None  # "security@" has domain '', not None
 
 
 def get_return_path_domain(header):
     """Domain from the Return-Path header, or None if missing."""
     if header is None:
         return None
-    address = parseaddr(header)[1]          # '<bounce@x.com>' -> 'bounce@x.com'
+    address = parseaddr(header)[1]  # '<bounce@x.com>' -> 'bounce@x.com'
     if "@" not in address:
         return None
-    return address.split("@")[1]            # 'bounce@x.com' -> 'x.com'
+    return address.split("@")[1] or None  # 'bounce@x.com' -> 'x.com', 'bounce@' -> None
 
 
 def get_body_text(msg, kind):
@@ -33,31 +36,65 @@ def get_body_text(msg, kind):
     part = msg.get_body(preferencelist=(kind,))
     if part is None:
         return None
-    return part.get_content()
+    try:
+        return part.get_content()
+    except LookupError:
+        # unknown charset (like charset="x-foo"), so decode the raw bytes as utf-8 instead
+        raw = part.get_payload(decode=True) or b""
+        return raw.decode("utf-8", errors="replace")
 
 
 def get_attachments(msg):
     """List of attachments, one small dict per file."""
     attachments = []
     for att in msg.iter_attachments():
-        attachments.append({
-            "filename": att.get_filename(),
-            "content_type": att.get_content_type(),
-            "size": len(att.get_content()),
-        })
+        # raw bytes, no text decoding, so a bad charset can't crash it.
+        # it's None for multipart parts and forwarded emails
+        data = att.get_payload(decode=True) or b""
+        attachments.append(
+            {
+                "filename": att.get_filename(),
+                "content_type": att.get_content_type(),
+                "size": len(data),
+            }
+        )
     return attachments
+
+
+def looks_like_email(msg):
+    """False for pasted text, where the parser may have read the first line as a header."""
+    return any(msg[h] is not None for h in REAL_HEADERS)
+
+
+def pasted_text(data):
+    """Result for text with no email headers: all of it is the body."""
+    return {
+        "from_name": None,
+        "from_domain": None,
+        "reply_to_domain": None,
+        "return_path_domain": None,
+        "subject": None,
+        "auth_results": None,
+        "text_body": data.decode("utf-8", errors="replace"),
+        "html_body": None,
+        "attachments": [],
+    }
 
 
 def parse_email_bytes(data):
     """Parse raw email bytes (from a file or a web upload) into a dict."""
     msg = BytesParser(policy=policy.default).parsebytes(data)
 
+    # "Note: your account is locked." would become a header called Note and never get scanned
+    if not looks_like_email(msg):
+        return pasted_text(data)
+
     sender = get_address(msg["From"])
     auth = msg["Authentication-Results"]
 
     return {
         "from_name": sender.display_name if sender is not None else None,
-        "from_domain": sender.domain if sender is not None else None,
+        "from_domain": get_domain(msg["From"]),
         "reply_to_domain": get_domain(msg["Reply-To"]),
         "return_path_domain": get_return_path_domain(msg["Return-Path"]),
         "subject": msg["Subject"],
@@ -72,4 +109,3 @@ def parse_email(path):
     """Parse an email file from disk into a dict."""
     with open(path, "rb") as f:
         return parse_email_bytes(f.read())
-
