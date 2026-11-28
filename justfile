@@ -1,7 +1,3 @@
-# image tag = the last commit that changed app/
-tag := `git log -1 --format=%h -- app`
-repo := `terraform -chdir=infra/bootstrap output -raw ecr_repository_url 2>/dev/null`
-
 # show what apply would change
 plan:
     terraform -chdir=infra plan
@@ -18,18 +14,26 @@ bootstrap:
 
 # build the image and push it to ECR
 push:
-    aws ecr get-login-password | docker login --username AWS --password-stdin $(echo {{ repo }} | cut -d/ -f1)
-    docker build -t {{ repo }}:{{ tag }} app/
-    docker push {{ repo }}:{{ tag }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo=$(terraform -chdir=infra/bootstrap output -raw ecr_repository_url)
+    tag=$(git log -1 --format=%h -- app)
+    aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
+    docker build -t "$repo:$tag" app/
+    docker push "$repo:$tag"
 
 # delete the environment (bootstrap stays)
 destroy:
     terraform -chdir=infra destroy -auto-approve
 
-# delete the state bucket and ECR too, runs destroy first (only at the very end)
+# delete the state bucket and ECR too,
 destroy-bootstrap: destroy
     terraform -chdir=infra/bootstrap destroy -auto-approve
 
-# after destroy, this should print nothing
+# check nothing is left running after destroy
 check-destroyed:
-    aws resourcegroupstaggingapi get-resources --tag-filters Key=Stack,Values=main --query "ResourceTagMappingList[].ResourceARN" --output text
+    @terraform -chdir=infra state list
+    @aws ec2 describe-instances --filters Name=instance-state-name,Values=running,stopped --query "Reservations[].Instances[].InstanceId" --output text
+    @aws ec2 describe-nat-gateways --filter Name=state,Values=available --query "NatGateways[].NatGatewayId" --output text
+    @aws elbv2 describe-load-balancers --query "LoadBalancers[].LoadBalancerName" --output text
+    @aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text

@@ -51,8 +51,7 @@ resource "aws_s3_bucket_public_access_block" "tfstate" {
 resource "aws_ecr_repository" "app" {
   name = "phishing-detector"
 
-  image_tag_mutability = "IMMUTABLE"
-  force_delete         = true
+  force_delete = true
 
   image_scanning_configuration {
     scan_on_push = true
