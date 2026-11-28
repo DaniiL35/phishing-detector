@@ -12,3 +12,15 @@ wheels/
 # Tool caches
 .pytest_cache/
 .ruff_cache/
+
+
+# local stuff
+history.db
+.env
+.DS_Store
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
