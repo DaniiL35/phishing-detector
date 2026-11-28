@@ -17,7 +17,7 @@ terraform {
   }
 }
 
-# profile comes from AWS_PROFILE (justfile)
+# profile comes from AWS_PROFILE (set it in your shell)
 provider "aws" {
   region = "eu-north-1"
 

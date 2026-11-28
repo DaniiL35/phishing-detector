@@ -1,8 +1,7 @@
 resource "aws_lb" "app" {
-  name               = "phishing-detector"
-  load_balancer_type = "application"
-  subnets            = module.vpc.public_subnets
-  security_groups    = [aws_security_group.alb.id]
+  name            = "phishing-detector"
+  subnets         = module.vpc.public_subnets
+  security_groups = [aws_security_group.alb.id]
 }
 
 resource "aws_lb_target_group" "app" {

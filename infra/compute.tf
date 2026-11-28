@@ -1,6 +1,7 @@
-# made in bootstrap/, so destroy keeps the images
-data "aws_ecr_repository" "app" {
-  name = "phishing-detector"
+# the newest image pushed to ECR (the repo is made in bootstrap/)
+data "aws_ecr_image" "app" {
+  repository_name = "phishing-detector"
+  most_recent     = true
 }
 
 # default_tags don't reach ASG instances, so the launch template copies them
@@ -77,7 +78,7 @@ resource "aws_launch_template" "app" {
   }
 
   user_data = base64encode(templatefile("${path.module}/user_data.sh.tftpl", {
-    image         = "${data.aws_ecr_repository.app.repository_url}:${var.image_tag}"
+    image         = data.aws_ecr_image.app.image_uri
     log_group     = aws_cloudwatch_log_group.app.name
     db_host       = aws_db_instance.main.address
     db_name       = aws_db_instance.main.db_name
@@ -104,7 +105,6 @@ resource "aws_autoscaling_group" "app" {
 
   min_size            = 2
   max_size            = 2
-  desired_capacity    = 2
   vpc_zone_identifier = module.vpc.private_subnets
   target_group_arns   = [aws_lb_target_group.app.arn]
 
