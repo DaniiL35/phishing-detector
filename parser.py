@@ -73,4 +73,3 @@ def parse_email(path):
     with open(path, "rb") as f:
         return parse_email_bytes(f.read())
 
-
