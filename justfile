@@ -1,5 +1,3 @@
-export AWS_PROFILE := "phish"
-
 # image tag = the last commit that changed app/
 tag := `git log -1 --format=%h -- app`
 repo := `terraform -chdir=infra/bootstrap output -raw ecr_repository_url 2>/dev/null`
