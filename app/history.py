@@ -1,12 +1,18 @@
 import json
+import logging
 import os
 from datetime import datetime, timezone
 
 import boto3
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError, ProgrammingError
+from botocore.exceptions import BotoCoreError, ClientError
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from detector import registered_domain
+
+# database or Secrets Manager can't be reached
+DB_ERRORS = (SQLAlchemyError, BotoCoreError, ClientError)
+log = logging.getLogger("phishing-detector")
 
 metadata = sa.MetaData()
 
@@ -101,6 +107,22 @@ def save_scan(report, source, served_by):
                 served_by=served_by,
             )
         )
+
+
+def count_flagged(sender_domain):
+    """How many earlier scans from this domain were Likely phishing (0 if the database is down)."""
+    query = (
+        sa.select(sa.func.count())
+        .select_from(scans)
+        .where(scans.c.sender_domain == sender_domain)
+        .where(scans.c.verdict == "Likely phishing")
+    )
+    try:
+        with get_engine().connect() as conn:
+            return conn.execute(query).scalar()
+    except DB_ERRORS as e:
+        log.warning("could not read the history: %s", e)
+        return 0
 
 
 def load_history(limit=20):

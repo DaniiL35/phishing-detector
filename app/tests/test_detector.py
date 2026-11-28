@@ -59,10 +59,10 @@ def test_link_text_vs_href():
         assert link_flagged(text, href) == flagged, (text, href)
 
 
-# --- Full sample email ---
+# --- Full sample emails ---
 
 
-def test_phish_01():
+def test_samples():
     email = parse_email("samples/phish_01.eml")
     # (check, findings, points)
     cases = [
@@ -92,6 +92,19 @@ def test_phish_01():
     assert http[0]["evidence"] == sorted(http[0]["evidence"])
     assert len(http[0]["evidence"]) == 3
 
+    # the other two samples, end to end
+    # borderline: reply-to on zendesk 20 + bit.ly 15 = 35, history adds 20
+    # legit stays 0 even if flagged before, history only adds to other signs
+    cases = [
+        ("samples/legit_01.eml", 0, "Low risk", 0),
+        ("samples/borderline_01.eml", 35, "Suspicious", 55),
+    ]
+    for path, score, verdict, with_history in cases:
+        report = analyze(parse_email(path))
+        assert (report["score"], report["verdict"]) == (score, verdict), path
+        report = analyze(parse_email(path), history=lambda domain: 5)
+        assert report["score"] == with_history, path
+
 
 # --- Sender ---
 
@@ -112,13 +125,7 @@ def test_sender():
     assert check_sender(email) == []
 
     # a bounce subdomain is the same company
-    email = parse_email_bytes(
-        b"From: Meridian Bank <notifications@meridianbank.com>\n"
-        b"Return-Path: <bounce@bounce.meridianbank.com>\n"
-        b"\n"
-        b"Your statement is ready.\n"
-    )
-    assert check_sender(email) == []
+    assert check_sender(parse_email("samples/legit_01.eml")) == []
 
 
 # --- Auth (SPF / DKIM / DMARC) ---

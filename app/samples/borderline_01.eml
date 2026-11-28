@@ -1,0 +1,42 @@
+Return-Path: <bounce@bounce.meridianbank.com>
+Received: from mail.meridianbank.com (mail.meridianbank.com [198.51.100.20])
+        by mx.example.org with ESMTPS id g7h8i9
+        for <daniel@example.org>; Fri, 27 Nov 2026 12:10:05 +0000
+Authentication-Results: mx.example.org;
+       spf=pass smtp.mailfrom=bounce.meridianbank.com;
+       dkim=pass header.d=meridianbank.com;
+       dmarc=pass header.from=meridianbank.com
+From: "Meridian Bank" <notifications@meridianbank.com>
+Reply-To: support@meridianbank.zendesk.com
+To: daniel@example.org
+Subject: How was your visit to our branch?
+Date: Fri, 27 Nov 2026 12:10:00 +0000
+Message-ID: <20261127121000.2291@meridianbank.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="==ALT=="
+
+--==ALT==
+Content-Type: text/plain; charset="utf-8"
+
+Hello Daniel,
+
+Thanks for visiting our Tel Aviv branch this week. We'd like to hear
+how it went. Take the short survey here: https://bit.ly/3mRdnSv
+
+You can also just reply to this email.
+
+Meridian Bank
+
+--==ALT==
+Content-Type: text/html; charset="utf-8"
+
+<html><body>
+<p>Hello Daniel,</p>
+<p>Thanks for visiting our Tel Aviv branch this week. We'd like to hear
+how it went.</p>
+<p><a href="https://bit.ly/3mRdnSv">Take the short survey</a></p>
+<p>You can also just reply to this email.</p>
+<p>Meridian Bank</p>
+</body></html>
+
+--==ALT==--

@@ -31,6 +31,12 @@ def test_scan_is_saved_and_shows_in_history(client):
     # limit is clamped to 1..100 (a negative LIMIT is an error in postgres)
     assert len(client.get("/api/history?limit=0").json()) == 1
 
+    # first scan: nothing in history yet. second scan: the sender was flagged once
+    assert "History" not in [f["category"] for f in res.json()["findings"]]
+    again = scan_phish_01(client).json()
+    found = [f["evidence"] for f in again["findings"] if f["category"] == "History"]
+    assert found == [["rneridianbank.com: flagged in 1 earlier scan(s)"]]
+
 
 def test_scan_empty_is_400_and_too_big_is_413(client, monkeypatch):
     assert client.post("/api/scan", data={"text": "   "}).status_code == 400

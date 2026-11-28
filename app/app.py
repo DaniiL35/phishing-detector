@@ -3,20 +3,17 @@ import os
 from pathlib import Path
 from typing import Annotated
 
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy.exc import SQLAlchemyError
 
 from detector import analyze
-from history import check_config, load_history, save_scan
+from history import DB_ERRORS, check_config, count_flagged, load_history, save_scan
 from parser import parse_email_bytes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("phishing-detector")
 
 MAX_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "5")) * 1024 * 1024
-DB_ERRORS = (SQLAlchemyError, BotoCoreError, ClientError)
 PAGE = Path(__file__).parent / "static" / "index.html"
 
 
@@ -57,7 +54,8 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
     if not data.strip():
         raise HTTPException(400, "The email is empty")
 
-    report = analyze(parse_email_bytes(data))
+    # runs before save_scan, so only earlier scans are counted
+    report = analyze(parse_email_bytes(data), history=count_flagged)
     report["served_by"] = SERVED_BY
     try:
         save_scan(report, source, SERVED_BY)

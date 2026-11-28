@@ -1,0 +1,40 @@
+Return-Path: <bounce@bounce.meridianbank.com>
+Received: from mail.meridianbank.com (mail.meridianbank.com [198.51.100.20])
+        by mx.example.org with ESMTPS id d4e5f6
+        for <daniel@example.org>; Fri, 27 Nov 2026 07:30:05 +0000
+Authentication-Results: mx.example.org;
+       spf=pass smtp.mailfrom=bounce.meridianbank.com;
+       dkim=pass header.d=meridianbank.com;
+       dmarc=pass header.from=meridianbank.com
+From: "Meridian Bank" <notifications@meridianbank.com>
+To: daniel@example.org
+Subject: Your monthly statement is ready
+Date: Fri, 27 Nov 2026 07:30:00 +0000
+Message-ID: <20261127073000.1182@meridianbank.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="==ALT=="
+
+--==ALT==
+Content-Type: text/plain; charset="utf-8"
+
+Hello Daniel,
+
+Your November statement is ready. You can view it in online banking:
+https://www.meridianbank.com/statements
+
+Questions? See https://www.meridianbank.com/help
+
+Meridian Bank
+
+--==ALT==
+Content-Type: text/html; charset="utf-8"
+
+<html><body>
+<p>Hello Daniel,</p>
+<p>Your November statement is ready. You can view it in online banking:<br>
+<a href="https://www.meridianbank.com/statements">www.meridianbank.com/statements</a></p>
+<p>Questions? See <a href="https://www.meridianbank.com/help">www.meridianbank.com/help</a></p>
+<p>Meridian Bank</p>
+</body></html>
+
+--==ALT==--

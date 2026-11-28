@@ -1,12 +1,17 @@
+import argparse
 import ipaddress
+import json
 import mimetypes
 import re
+import sys
 from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import urlparse
 
 import tldextract
 from bs4 import BeautifulSoup
+
+from parser import parse_email
 
 URL_PATTERN = r"\b(?:https?://|www\.)[^\s<>\"']+"
 LOOKS_LIKE_DOMAIN = r"^[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$"
@@ -407,6 +412,24 @@ def check_attachments(email):
     return findings
 
 
+# --- History ---
+
+
+def check_history(email, history):
+    """Finding if the sender's domain was flagged as phishing in earlier scans."""
+    # history is history.count_flagged (or None), passed in so the checks need no database
+    domain = registered_domain(email["from_domain"])
+    if history is None or domain is None:
+        return []
+    count = history(domain)
+    if count == 0:
+        return []
+    evidence = [f"{domain}: flagged in {count} earlier scan(s)"]
+    return [
+        finding("History", "Sender domain was flagged as phishing before", 20, evidence)
+    ]
+
+
 # --- Scoring ---
 
 
@@ -434,7 +457,7 @@ def merge_findings(findings):
     return list(merged.values())
 
 
-def analyze(email):
+def analyze(email, history=None):
     """Run every check and build the report."""
     findings = merge_findings(
         check_links(email)
@@ -445,6 +468,10 @@ def analyze(email):
         + check_wording(email)
         + check_attachments(email)
     )
+    # history only adds to other signs, so a clean email from gmail.com
+    # (or with a faked From) isn't flagged just because of earlier scans
+    if sum(f["points"] for f in findings) >= SUSPICIOUS_FROM:
+        findings += check_history(email, history)
     findings.sort(key=lambda f: (-f["points"], f["category"], f["indicator"]))
     score = min(sum(f["points"] for f in findings), 100)
     return {
@@ -455,3 +482,86 @@ def analyze(email):
         "from_name": email["from_name"],
         "from_domain": email["from_domain"],
     }
+
+
+# --- CLI ---
+
+
+def print_report(report):
+    """Verdict, sender, subject and every indicator, for the terminal."""
+    sender = report["from_domain"] or "unknown"
+    if report["from_name"]:
+        sender = f"{report['from_name']} <{sender}>"
+    print(f"Verdict: {report['verdict'].upper()}  (score {report['score']}/100)")
+    print(f"From:    {sender}")
+    print(f"Subject: {report['subject'] or '(no subject)'}")
+    print()
+    print(f"Indicators found ({len(report['findings'])}):")
+    for f in report["findings"]:
+        print(f"  +{f['points']:<4}{f['indicator']}")
+        # "; " because some evidence already has a comma in it
+        print(f"       {'; '.join(f['evidence'])}")
+
+
+def print_history(rows):
+    """The last scans as a small table."""
+    print(
+        f"{'Scanned (UTC)':<16}  {'Score':>5}  {'Verdict':<16}  "
+        f"{'Sender':<24}  {'Source':<20}  Served by"
+    )
+    for row in rows:
+        print(
+            f"{row['scanned_at']:%Y-%m-%d %H:%M}  {row['score']:>5}  "
+            f"{row['verdict']:<16}  {row['sender_domain'] or '-':<24}  "
+            f"{row['source'] or '-':<20}  {row['served_by']}"
+        )
+
+
+def main():
+    cli = argparse.ArgumentParser(description="Scan an email for phishing signs.")
+    cli.add_argument(
+        "file", nargs="?", help="an .eml file, or a text file with a pasted email"
+    )
+    cli.add_argument("--json", action="store_true", help="print the report as JSON")
+    cli.add_argument("--history", action="store_true", help="show the last scans")
+    cli.add_argument(
+        "--no-history",
+        action="store_true",
+        help="no database: don't check the sender's history or save this scan",
+    )
+    args = cli.parse_args()
+    if args.history:
+        if args.file is not None or args.no_history:
+            cli.error("use --history on its own")
+    elif args.file is None:
+        cli.error("give an email file, or --history")
+    elif not Path(args.file).is_file():
+        cli.error(f"no such file: {args.file}")
+
+    if args.no_history:
+        report = analyze(parse_email(args.file))
+    else:
+        # history imports this file, so it can't be imported at the top
+        import history
+
+        try:
+            history.check_config()
+        except RuntimeError as e:
+            cli.error(f"{e} To scan without a database, use --no-history.")
+        if args.history:
+            print_history(history.load_history())
+            return
+        report = analyze(parse_email(args.file), history=history.count_flagged)
+        try:
+            history.save_scan(report, Path(args.file).name, "cli")
+        except history.DB_ERRORS:
+            print("warning: could not save the scan", file=sys.stderr)
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print_report(report)
+
+
+if __name__ == "__main__":
+    main()
