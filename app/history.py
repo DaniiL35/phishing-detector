@@ -32,7 +32,11 @@ def check_config():
     if os.environ.get("DATABASE_URL"):
         return
     if os.environ.get("DB_SECRET_ARN"):
-        missing = [name for name in ("DB_HOST", "DB_NAME") if not os.environ.get(name)]
+        missing = [
+            name
+            for name in ("DB_HOST", "DB_NAME", "AWS_REGION")
+            if not os.environ.get(name)
+        ]
         if missing:
             raise RuntimeError(
                 f"DB_SECRET_ARN is set but {', '.join(missing)} is missing"
@@ -40,7 +44,7 @@ def check_config():
         return
     raise RuntimeError(
         "No database configured. Set DATABASE_URL (locally: sqlite:///history.db) "
-        "or DB_SECRET_ARN, DB_HOST and DB_NAME (on AWS)."
+        "or DB_SECRET_ARN, DB_HOST, DB_NAME and AWS_REGION (on AWS)."
     )
 
 
@@ -48,9 +52,7 @@ def database_url():
     """DATABASE_URL if it's set, otherwise RDS with the password from Secrets Manager."""
     if os.environ.get("DATABASE_URL"):
         return os.environ["DATABASE_URL"]
-    client = boto3.client(
-        "secretsmanager", region_name=os.environ.get("AWS_REGION", "eu-north-1")
-    )
+    client = boto3.client("secretsmanager", region_name=os.environ["AWS_REGION"])
     secret = json.loads(
         client.get_secret_value(SecretId=os.environ["DB_SECRET_ARN"])["SecretString"]
     )

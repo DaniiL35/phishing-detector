@@ -54,3 +54,14 @@ def test_no_database_config_is_an_error(monkeypatch):
     monkeypatch.delenv("DB_SECRET_ARN", raising=False)
     with pytest.raises(RuntimeError):
         history.check_config()
+
+
+def test_aws_config_without_region_is_an_error(monkeypatch):
+    # on AWS terraform passes the region, the app doesn't guess it
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DB_SECRET_ARN", "arn:aws:secretsmanager:eu-north-1:1:secret:x")
+    monkeypatch.setenv("DB_HOST", "db.example.com")
+    monkeypatch.setenv("DB_NAME", "phishing")
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    with pytest.raises(RuntimeError, match="AWS_REGION"):
+        history.check_config()
