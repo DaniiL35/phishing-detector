@@ -12,12 +12,7 @@ def link_flagged(text, href):
 
 def email_with_auth(header):
     return parse_email_bytes(
-        b"From: a@meridianbank.com\n"
-        + b"Authentication-Results: "
-        + header
-        + b"\n"
-        + b"\n"
-        + b"hi\n"
+        b"From: a@meridianbank.com\nAuthentication-Results: " + header + b"\n\nhi\n"
     )
 
 
