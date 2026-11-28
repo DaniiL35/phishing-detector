@@ -6,12 +6,44 @@ import tldextract
 from bs4 import BeautifulSoup
 
 URL_PATTERN = r"https?://[^\s<>\"']+"
-SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "cutt.ly", "rebrand.ly"}
-RISKY_TLDS = {"xyz", "top", "zip", "mov", "click", "tk", "ml", "gq", "cf", "work", "loan"}
+SHORTENERS = {
+    "bit.ly",
+    "tinyurl.com",
+    "t.co",
+    "goo.gl",
+    "ow.ly",
+    "is.gd",
+    "cutt.ly",
+    "rebrand.ly",
+}
+RISKY_TLDS = {
+    "xyz",
+    "top",
+    "zip",
+    "mov",
+    "click",
+    "tk",
+    "ml",
+    "gq",
+    "cf",
+    "work",
+    "loan",
+}
 PAIRS = {")": "(", "]": "[", "}": "{"}
+CATEGORIES = ["Links", "Sender", "Wording", "Attachments", "History"]
 AUTH_RULES = [
-    ("spf", "fail", 15, "Sending server isn't allowed to send for this domain (SPF fail)"),
-    ("spf", "softfail", 10, "Sending server probably isn't allowed to send for this domain (SPF softfail)"),
+    (
+        "spf",
+        "fail",
+        15,
+        "Sending server isn't allowed to send for this domain (SPF fail)",
+    ),
+    (
+        "spf",
+        "softfail",
+        10,
+        "Sending server probably isn't allowed to send for this domain (SPF softfail)",
+    ),
     ("dkim", "fail", 15, "Email signature is invalid (DKIM fail)"),
     ("dkim", "none", 5, "Email isn't signed (no DKIM)"),
     ("dmarc", "fail", 20, "Sender's domain couldn't be verified (DMARC fail)"),
@@ -21,9 +53,15 @@ EXTRACT = tldextract.TLDExtract(suffix_list_urls=())  # use the built-in list
 
 # --- Shared helpers ---
 
-def finding(indicator, points, evidence):
+
+def finding(category, indicator, points, evidence):
     """Build one finding dict."""
-    return {"indicator": indicator, "points": points, "evidence": evidence}
+    return {
+        "category": category,
+        "indicator": indicator,
+        "points": points,
+        "evidence": evidence,
+    }
 
 
 def is_ip(host):
@@ -63,6 +101,7 @@ def different_owners(domain_a, domain_b):
 
 
 # --- Links ---
+
 
 def clean_url(url):
     """Remove trailing punctuation and unmatched closing brackets from a URL."""
@@ -128,17 +167,21 @@ def check_url(url):
         return findings
 
     if is_ip(host):
-        findings.append(finding("Link uses a raw IP address", 25, url))
+        findings.append(finding("Links", "Link uses a raw IP address", 25, [url]))
     if parsed.scheme == "http":
-        findings.append(finding("Link uses HTTP instead of HTTPS", 10, url))
+        findings.append(finding("Links", "Link uses HTTP instead of HTTPS", 10, [url]))
     if host in SHORTENERS:
-        findings.append(finding("Link uses a known URL shortener", 15, url))
+        findings.append(finding("Links", "Link uses a known URL shortener", 15, [url]))
     if any(host.endswith("." + tld) for tld in RISKY_TLDS):
-        findings.append(finding("Link uses a risky TLD", 15, url))
+        findings.append(finding("Links", "Link uses a risky TLD", 15, [url]))
     if "@" in parsed.netloc:
-        findings.append(finding("Link hides its real destination after an @", 25, url))
+        findings.append(
+            finding("Links", "Link hides its real destination after an @", 25, [url])
+        )
     if "xn--" in host or not host.isascii():
-        findings.append(finding("Link uses lookalike characters (punycode)", 20, url))
+        findings.append(
+            finding("Links", "Link uses lookalike characters (punycode)", 20, [url])
+        )
 
     return findings
 
@@ -151,7 +194,14 @@ def check_link_text(link):
 
     if different_owners(text_host, href_host):
         evidence = f"text: {link['text']}, href: {link['href']}"
-        findings.append(finding("Link text shows one host but the link goes to another", 30, evidence))
+        findings.append(
+            finding(
+                "Links",
+                "Link text shows one host but the link goes to another",
+                30,
+                [evidence],
+            )
+        )
     return findings
 
 
@@ -175,17 +225,34 @@ def check_links(email):
 
 # --- Sender ---
 
+
 def check_sender(email):
     """Sender spoofing findings for a parsed email."""
     findings = []
 
     if different_owners(email["from_domain"], email["reply_to_domain"]):
         evidence = f"From: {email['from_domain']}, Reply-To: {email['reply_to_domain']}"
-        findings.append(finding("Replies go to a different domain than the sender", 20, evidence))
+        findings.append(
+            finding(
+                "Sender",
+                "Replies go to a different domain than the sender",
+                20,
+                [evidence],
+            )
+        )
 
     if different_owners(email["from_domain"], email["return_path_domain"]):
-        evidence = f"From: {email['from_domain']}, Return-Path: {email['return_path_domain']}"
-        findings.append(finding("Return-Path on a different registered domain than From", 10, evidence))
+        evidence = (
+            f"From: {email['from_domain']}, Return-Path: {email['return_path_domain']}"
+        )
+        findings.append(
+            finding(
+                "Sender",
+                "Return-Path on a different registered domain than From",
+                10,
+                [evidence],
+            )
+        )
 
     return findings
 
@@ -200,5 +267,5 @@ def check_auth(email):
         token = f"{method}={result}"
         # \b so "spf=fail" doesn't match inside "spf=failed" or "xspf=fail"
         if re.search(rf"\b{token}\b", auth):
-            findings.append(finding(message, points, token))
+            findings.append(finding("Sender", message, points, [token]))
     return findings

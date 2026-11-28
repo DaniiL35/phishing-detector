@@ -1,4 +1,4 @@
-from detector import check_auth, check_link_text, check_links, check_sender
+from detector import CATEGORIES, check_auth, check_link_text, check_links, check_sender
 from parser import parse_email, parse_email_bytes
 
 
@@ -13,20 +13,25 @@ def link_flagged(text, href):
 def email_with_auth(header):
     return parse_email_bytes(
         b"From: a@meridianbank.com\n"
-        + b"Authentication-Results: " + header + b"\n"
+        + b"Authentication-Results: "
+        + header
+        + b"\n"
         + b"\n"
         + b"hi\n"
     )
 
 
 def evidence(findings):
-    return sorted(f["evidence"] for f in findings)
+    return sorted(e for f in findings for e in f["evidence"])
 
 
 # --- Link text vs href ---
 
+
 def test_link_text_bank_url_hiding_ip_is_flagged():
-    assert link_flagged("https://www.meridianbank.com/secure", "http://203.0.113.45/meridian/login")
+    assert link_flagged(
+        "https://www.meridianbank.com/secure", "http://203.0.113.45/meridian/login"
+    )
 
 
 def test_link_text_click_here_is_not_flagged():
@@ -38,7 +43,9 @@ def test_link_text_www_vs_bare_domain_is_not_flagged():
 
 
 def test_link_text_same_url_is_not_flagged():
-    assert not link_flagged("https://www.meridianbank.com/a", "https://www.meridianbank.com/a")
+    assert not link_flagged(
+        "https://www.meridianbank.com/a", "https://www.meridianbank.com/a"
+    )
 
 
 def test_link_text_www_text_with_ip_href_is_flagged():
@@ -46,10 +53,13 @@ def test_link_text_www_text_with_ip_href_is_flagged():
 
 
 def test_link_text_other_subdomain_same_company_is_not_flagged():
-    assert not link_flagged("www.meridianbank.com", "https://secure.meridianbank.com/login")
+    assert not link_flagged(
+        "www.meridianbank.com", "https://secure.meridianbank.com/login"
+    )
 
 
 # --- Links on a full email ---
+
 
 def test_links_phish_01():
     findings = check_links(parse_email("samples/phish_01.eml"))
@@ -58,6 +68,7 @@ def test_links_phish_01():
 
 
 # --- Sender ---
+
 
 def test_sender_phish_01():
     findings = check_sender(parse_email("samples/phish_01.eml"))
@@ -88,6 +99,7 @@ def test_sender_legit_same_company():
 
 # --- Auth (SPF / DKIM / DMARC) ---
 
+
 def test_auth_phish_01():
     findings = check_auth(parse_email("samples/phish_01.eml"))
     assert evidence(findings) == ["dkim=none", "dmarc=fail", "spf=fail"]
@@ -99,7 +111,9 @@ def test_auth_all_pass():
 
 
 def test_auth_softfail_is_not_fail():
-    email = email_with_auth(b"mx.example.org; spf=softfail smtp.mailfrom=x.com; dkim=pass; dmarc=pass")
+    email = email_with_auth(
+        b"mx.example.org; spf=softfail smtp.mailfrom=x.com; dkim=pass; dmarc=pass"
+    )
     assert evidence(check_auth(email)) == ["spf=softfail"]
 
 
@@ -111,3 +125,16 @@ def test_auth_uppercase():
 def test_auth_no_header():
     email = parse_email_bytes(b"From: a@meridianbank.com\n\nhi\n")
     assert check_auth(email) == []
+
+
+# --- Findings shape ---
+
+
+def test_findings_have_known_category_and_list_evidence():
+    # a typo like "sender" would make a 6th group on the page
+    email = parse_email("samples/phish_01.eml")
+    findings = check_links(email) + check_sender(email) + check_auth(email)
+    assert findings != []
+    for f in findings:
+        assert f["category"] in CATEGORIES
+        assert isinstance(f["evidence"], list)
