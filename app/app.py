@@ -40,7 +40,8 @@ def health():
 
 @app.post("/api/scan")
 def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = None):
-    if file is not None:
+    # an empty file field has no filename, then use the pasted text
+    if file is not None and file.filename:
         data = file.file.read(MAX_BYTES + 1)
         source = file.filename or "upload"
     elif text is not None:
@@ -77,4 +78,5 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
 
 @app.get("/api/history")
 def history(limit: int = 20):
-    return load_history(min(limit, 100))
+    # a negative LIMIT is an error in postgres
+    return load_history(max(1, min(limit, 100)))

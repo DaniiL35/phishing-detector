@@ -107,9 +107,21 @@ document.getElementById("scan-form").addEventListener("submit", async (event) =>
   else if (text.trim()) form.append("text", text);
   else { error.textContent = "Pick a file or paste an email first"; return; }
 
-  const res = await fetch("/api/scan", { method: "POST", body: form });
-  const report = await res.json();
-  if (!res.ok) { error.textContent = report.detail; return; }
+  let res;
+  try {
+    res = await fetch("/api/scan", { method: "POST", body: form });
+  } catch {
+    error.textContent = "Scan failed, try again";
+    return;
+  }
+  // a crash or the load balancer can answer with text or html, not json
+  const isJson = (res.headers.get("content-type") || "").includes("json");
+  const report = isJson ? await res.json() : null;
+  if (!res.ok || report === null) {
+    const detail = report?.detail;
+    error.textContent = typeof detail === "string" ? detail : `Scan failed (${res.status})`;
+    return;
+  }
   showReport(report);
   loadHistory();
 });

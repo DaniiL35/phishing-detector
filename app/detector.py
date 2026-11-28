@@ -225,7 +225,8 @@ def check_links(email):
 
     for link in links:
         urls.add(link["href"])
-    for url in urls:
+    # sorted so the findings come out in the same order every run
+    for url in sorted(urls):
         findings.extend(check_url(url))
     for link in links:
         findings.extend(check_link_text(link))
@@ -293,10 +294,27 @@ def verdict_for(score):
     return "Low risk"
 
 
+def merge_findings(findings):
+    """One finding per rule: points count once, evidence is joined."""
+    # else 8 plain http links would add 80 points for one rule
+    merged = {}
+    for f in findings:
+        key = (f["category"], f["indicator"])
+        if key in merged:
+            merged[key]["evidence"] += f["evidence"]
+        else:
+            merged[key] = {**f, "evidence": list(f["evidence"])}
+    for f in merged.values():
+        f["evidence"] = sorted(set(f["evidence"]))
+    return list(merged.values())
+
+
 def analyze(email):
     """Run every check and build the report."""
-    findings = check_links(email) + check_sender(email) + check_auth(email)
-    findings.sort(key=lambda f: f["points"], reverse=True)
+    findings = merge_findings(
+        check_links(email) + check_sender(email) + check_auth(email)
+    )
+    findings.sort(key=lambda f: (-f["points"], f["category"], f["indicator"]))
     score = min(sum(f["points"] for f in findings), 100)
     return {
         "score": score,

@@ -37,8 +37,8 @@ def get_body_text(msg, kind):
         return None
     try:
         return part.get_content()
-    except LookupError:
-        # unknown charset, like charset="x-foo"
+    except (LookupError, UnicodeError):
+        # unknown charset like "x-foo", or one that can't skip bad bytes like "idna"
         raw = part.get_payload(decode=True) or b""
         return raw.decode("utf-8", errors="replace")
 
