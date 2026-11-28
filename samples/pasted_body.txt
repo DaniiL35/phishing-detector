@@ -1,0 +1,9 @@
+Dear Customer,
+
+We detected unusual sign-in activity on your account. For your security,
+your account will be suspended within 24 hours unless you verify your
+identity immediately.
+
+Verify now: http://203.0.113.45/meridian/login
+
+Meridian Bank Security Team
