@@ -513,7 +513,7 @@ def print_history(rows):
         print(
             f"{row['scanned_at']:%Y-%m-%d %H:%M}  {row['score']:>5}  "
             f"{row['verdict']:<16}  {row['sender_domain'] or '-':<24}  "
-            f"{row['source'] or '-':<20}  {row['served_by']}"
+            f"{row['source'] or '-':<20}  {row['served_by'] or '-'}"
         )
 
 
@@ -531,7 +531,7 @@ def main():
     )
     args = cli.parse_args()
     if args.history:
-        if args.file is not None or args.no_history:
+        if args.file is not None or args.no_history or args.json:
             cli.error("use --history on its own")
     elif args.file is None:
         cli.error("give an email file, or --history")
@@ -549,7 +549,10 @@ def main():
         except RuntimeError as e:
             cli.error(f"{e} To scan without a database, use --no-history.")
         if args.history:
-            print_history(history.load_history())
+            try:
+                print_history(history.load_history())
+            except history.DB_ERRORS as e:
+                sys.exit(f"could not read the history: {e}")
             return
         report = analyze(parse_email(args.file), history=history.count_flagged)
         try:
