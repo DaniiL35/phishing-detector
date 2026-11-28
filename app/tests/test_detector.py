@@ -1,10 +1,14 @@
 from detector import (
     CATEGORIES,
     analyze,
+    check_attachments,
     check_auth,
+    check_brand_name,
     check_link_text,
     check_links,
+    check_lookalike,
     check_sender,
+    check_wording,
 )
 from parser import parse_email, parse_email_bytes
 
@@ -60,17 +64,24 @@ def test_link_text_vs_href():
 
 def test_phish_01():
     email = parse_email("samples/phish_01.eml")
-    links = check_links(email)
-    assert len(links) == 4
-    assert total(links) == 80
-    sender = check_sender(email)
-    assert len(sender) == 2
-    assert total(sender) == 30
+    # (check, findings, points)
+    cases = [
+        (check_links, 4, 80),
+        (check_sender, 2, 30),  # reply-to 20 + return-path 10
+        (check_brand_name, 1, 25),
+        (check_lookalike, 1, 30),
+        (check_wording, 4, 60),  # urgency, threat, password, "dear customer"
+        (check_attachments, 3, 65),  # .exe, .pdf.exe, sent as application/pdf
+    ]
+    for check, count, points in cases:
+        found = check(email)
+        assert (len(found), total(found)) == (count, points), check.__name__
     assert evidence(check_auth(email)) == ["dkim=none", "dmarc=fail", "spf=fail"]
 
     # the full report, with 2 more http links in the body
     email["text_body"] += "\nhttp://b.example.org http://a.example.org\n"
     findings = analyze(email)["findings"]
+    assert total(findings) == 330
     for f in findings:
         assert f["category"] in CATEGORIES
         assert isinstance(f["evidence"], list)

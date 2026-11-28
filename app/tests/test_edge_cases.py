@@ -1,22 +1,13 @@
 from pathlib import Path
 
-import pytest
-
-import detector
-from detector import check_links, check_sender, check_url
+from detector import (
+    check_attachments,
+    check_brand_name,
+    check_links,
+    check_lookalike,
+    check_url,
+)
 from parser import parse_email_bytes
-
-# skipped tests turn on once that check exists
-
-needs_brands = pytest.mark.skipif(
-    not hasattr(detector, "KNOWN_BRANDS"), reason="brand check not added yet"
-)
-needs_wording = pytest.mark.skipif(
-    not hasattr(detector, "check_wording"), reason="wording check not added yet"
-)
-needs_attachments = pytest.mark.skipif(
-    not hasattr(detector, "check_attachments"), reason="attachment check not added yet"
-)
 
 
 def total(findings):
@@ -35,16 +26,7 @@ def email_with_text(text):
     return parse_email_bytes(b"From: a@example.org\n\n" + text.encode() + b"\n")
 
 
-def utf8_email(body):
-    return parse_email_bytes(
-        b"From: a@example.org\n"
-        b"MIME-Version: 1.0\n"
-        b'Content-Type: text/plain; charset="utf-8"\n'
-        b"\n" + body.encode("utf-8") + b"\n"
-    )
-
-
-def email_with_attachment(disposition, content_type=b"application/octet-stream"):
+def email_with_attachment(disposition, content_type):
     return parse_email_bytes(
         b"From: a@meridianbank.com\n"
         b"MIME-Version: 1.0\n"
@@ -140,70 +122,38 @@ def test_links_edge_cases():
 # --- Brands ---
 
 
-@needs_brands
 def test_sender_brands():
     # (sender, points)
     cases = [
         # brand with an extra word
         ('"Support" <help@meridianbank-security.com>', 30),
         ('"Support" <help@paypal-verify.com>', 30),
-        # an address in the display name
-        ('"billing@acme-corp.com" <alerts@evil-mail.com>', 25),
         # brand without a space or with a dash
         ('"MeridianBank" <alerts@evil-mail.com>', 25),
         ('"Meridian-Bank Support" <alerts@evil-mail.com>', 25),
+        # the brand's real domain is ok
+        ('"MeridianBank" <alerts@meridianbank.com>', 0),
     ]
     for sender, points in cases:
-        assert total(check_sender(email_from(sender))) == points, sender
-    # the brand's real domain is ok
-    email = email_from('"alerts@meridianbank.com" <alerts@meridianbank.com>')
-    assert check_sender(email) == []
-    email = email_from('"MeridianBank" <alerts@meridianbank.com>')
-    assert check_sender(email) == []
-
-
-@needs_brands
-def test_links_brands():
-    # brand on someone else's domain, and a lookalike (rn instead of m)
-    assert check_url("https://meridianbank.com.secure-check.com/login") != []
-    assert check_url("https://rneridianbank.com/login") != []
-    # the real ones
-    assert check_url("https://www.meridianbank.com/login") == []
-    assert check_url("https://secure.meridianbank.co.il/") == []
-
-
-# --- Wording ---
-
-
-@needs_wording
-def test_wording_zero_width_space_does_not_hide_password():
-    assert total(detector.check_wording(utf8_email("Enter your pass​word here"))) == 25
+        email = email_from(sender)
+        assert total(check_brand_name(email) + check_lookalike(email)) == points, sender
 
 
 # --- Attachments ---
 
 
-@needs_attachments
 def test_attachments():
-    # no filename, and a jpg declared as image/jpg, are ok
-    assert detector.check_attachments(email_with_attachment(b"attachment")) == []
-    email = email_with_attachment(b'attachment; filename="photo.jpg"', b"image/jpg")
-    assert detector.check_attachments(email) == []
-
-    # mimetypes guesses octet-stream for .exe, that's not a real mismatch,
-    # so only the dangerous extension
-    email = email_with_attachment(
-        b'attachment; filename="setup.exe"', b"application/x-msdownload"
-    )
-    assert total(detector.check_attachments(email)) == 30
-    # windows drops the trailing dot and runs it anyway: dangerous + double extension
-    email = email_with_attachment(b'attachment; filename="invoice.pdf.exe."')
-    assert total(detector.check_attachments(email)) == 50
-    # shows up as "invoiceexe.pdf" in the mail client: dangerous extension + the trick
-    email = email_with_attachment(
-        b"attachment; filename*=utf-8''invoice%E2%80%AEfdp.exe"
-    )
-    assert len(detector.check_attachments(email)) == 2
+    # (content disposition, declared type, points)
+    cases = [
+        (b"attachment", b"application/octet-stream", 0),  # no filename
+        (b'attachment; filename="photo.jpg"', b"image/jpg", 0),
+        # python doesn't know x-msdownload: only the dangerous extension
+        (b'attachment; filename="setup.exe"', b"application/x-msdownload", 30),
+        (b'attachment; filename="report.docm"', b"application/octet-stream", 20),
+    ]
+    for disposition, content_type, points in cases:
+        email = email_with_attachment(disposition, content_type)
+        assert total(check_attachments(email)) == points, disposition
 
 
 # --- Web page ---

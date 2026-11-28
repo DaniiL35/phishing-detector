@@ -1,5 +1,8 @@
 import ipaddress
+import mimetypes
 import re
+from difflib import SequenceMatcher
+from pathlib import Path
 from urllib.parse import urlparse
 
 import tldextract
@@ -31,6 +34,12 @@ RISKY_TLDS = {
     "loan",
 }
 PAIRS = {")": "(", "]": "[", "}": "{"}
+# brands people like to fake (written like in a domain) and their real domains
+KNOWN_BRANDS = {
+    "meridianbank": {"meridianbank.com", "meridianbank.co.il"},
+    "paypal": {"paypal.com"},
+    "microsoft": {"microsoft.com"},
+}
 CATEGORIES = ["Links", "Sender", "Wording", "Attachments", "History"]
 AUTH_RULES = [
     (
@@ -49,6 +58,49 @@ AUTH_RULES = [
     ("dkim", "none", 5, "Email isn't signed (no DKIM)"),
     ("dmarc", "fail", 20, "Sender's domain couldn't be verified (DMARC fail)"),
 ]
+# (indicator, points, phrases), one finding per line that matches
+WORDING_RULES = [
+    (
+        "Urgent wording",
+        15,
+        [
+            "urgent",
+            "immediately",
+            "within 24 hours",
+            "act now",
+            "final notice",
+            "expires today",
+        ],
+    ),
+    (
+        "Threatening wording",
+        15,
+        ["suspended", "account closure", "locked", "unauthorized", "legal action"],
+    ),
+    (
+        "Asks for a password or card details",
+        25,
+        [
+            "password",
+            "verify your identity",
+            "confirm your identity",
+            "card details",
+            "login details",
+        ],
+    ),
+    (
+        "Talks about money or a prize",
+        15,
+        ["you have won", "lottery", "gift card", "wire transfer", "bitcoin", "refund"],
+    ),
+    ("Generic greeting", 5, ["dear customer", "dear user", "dear account holder"]),
+]
+DANGEROUS_EXTS = set(
+    ".exe .scr .js .vbs .bat .cmd .ps1 .jar .msi .iso .img .hta .lnk .html .htm".split()
+)
+DOCUMENT_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".jpg", ".png", ".txt"}
+MACRO_EXTS = {".docm", ".xlsm", ".pptm"}
+MIME = mimetypes.MimeTypes()
 SUSPICIOUS_FROM = 30
 PHISHING_FROM = 60
 EXTRACT = tldextract.TLDExtract(suffix_list_urls=())  # use the built-in list
@@ -268,6 +320,31 @@ def check_sender(email):
     return findings
 
 
+def check_brand_name(email):
+    """Display name says a brand, but the address isn't the brand's."""
+    # "Meridian-Bank Support" -> "meridianbanksupport"
+    name = (email["from_name"] or "").lower().replace(" ", "").replace("-", "")
+    domain = registered_domain(email["from_domain"])
+    for brand, real_domains in KNOWN_BRANDS.items():
+        if brand in name and domain not in real_domains:
+            evidence = [f"{email['from_name']} <{domain}>"]
+            return [finding("Sender", "Display name fakes a brand", 25, evidence)]
+    return []
+
+
+def check_lookalike(email):
+    """From domain looks like a brand's domain but isn't one."""
+    domain = registered_domain(email["from_domain"])
+    label = EXTRACT(domain or "").domain  # rneridianbank.com -> rneridianbank
+    for brand, real_domains in KNOWN_BRANDS.items():
+        # rneridianbank vs meridianbank is 0.88, paypal-verify contains paypal
+        similar = SequenceMatcher(None, label, brand).ratio() >= 0.85
+        if (similar or brand in label) and domain not in real_domains:
+            evidence = [f"{domain} looks like {brand}"]
+            return [finding("Sender", "Sender domain is a lookalike", 30, evidence)]
+    return []
+
+
 def check_auth(email):
     """Findings from the SPF / DKIM / DMARC results."""
     findings = []
@@ -279,6 +356,54 @@ def check_auth(email):
         # \b so "spf=fail" doesn't match inside "spf=failed" or "xspf=fail"
         if re.search(rf"\b{token}\b", auth):
             findings.append(finding("Sender", message, points, [token]))
+    return findings
+
+
+# --- Wording ---
+
+
+def check_wording(email):
+    """One finding per wording rule, with the phrases that matched."""
+    parts = [email["subject"], email["text_body"]]
+    if email["html_body"] is not None:
+        parts.append(BeautifulSoup(email["html_body"], "html.parser").get_text(" "))
+    # lowercase and single spaces, so "verify your\nidentity" still matches
+    text = " ".join(" ".join(p for p in parts if p).lower().split())
+    findings = []
+    for indicator, points, phrases in WORDING_RULES:
+        found = [p for p in phrases if re.search(rf"\b{re.escape(p)}\b", text)]
+        if found:
+            findings.append(finding("Wording", indicator, points, found))
+    return findings
+
+
+# --- Attachments ---
+
+
+def check_attachments(email):
+    """Findings for attachments that are programs or lie about their type."""
+    findings = []
+    for att in email["attachments"]:
+        if att["filename"] is None:
+            continue
+        path = Path(att["filename"].lower())
+        # "statement.pdf.exe" -> [".pdf", ".exe"] and ".exe"
+        exts, last = path.suffixes, path.suffix
+        hits = []
+        if last in DANGEROUS_EXTS:
+            hits.append(("Attachment is a program or script", 30))
+            if len(exts) > 1 and exts[-2] in DOCUMENT_EXTS:
+                hits.append(("Program hidden behind a document name", 20))
+        if last in MACRO_EXTS:
+            hits.append(("Office file with macros", 20))
+        # "application/pdf" -> [".pdf"]; octet-stream just means "some file"
+        declared = att["content_type"]
+        expected = MIME.guess_all_extensions(declared)
+        if declared != "application/octet-stream" and expected and last not in expected:
+            hits.append(("File type doesn't match its name", 15))
+        for indicator, points in hits:
+            evidence = [f"{att['filename']} ({declared})"]
+            findings.append(finding("Attachments", indicator, points, evidence))
     return findings
 
 
@@ -312,7 +437,13 @@ def merge_findings(findings):
 def analyze(email):
     """Run every check and build the report."""
     findings = merge_findings(
-        check_links(email) + check_sender(email) + check_auth(email)
+        check_links(email)
+        + check_sender(email)
+        + check_brand_name(email)
+        + check_lookalike(email)
+        + check_auth(email)
+        + check_wording(email)
+        + check_attachments(email)
     )
     findings.sort(key=lambda f: (-f["points"], f["category"], f["indicator"]))
     score = min(sum(f["points"] for f in findings), 100)
