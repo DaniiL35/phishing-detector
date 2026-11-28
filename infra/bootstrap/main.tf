@@ -2,7 +2,7 @@
 # local state on purpose, the bucket doesn't exist yet
 
 terraform {
-  required_version = ">= 1.17"
+  required_version = ">= 1.16"
 
   required_providers {
     aws = {
