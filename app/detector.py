@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import tldextract
 from bs4 import BeautifulSoup
 
-from parser import parse_email
+from parser import parse_email_bytes
 
 URL_PATTERN = r"\b(?:https?://|www\.)[^\s<>\"']+"
 LOOKS_LIKE_DOMAIN = r"^[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$"
@@ -544,11 +544,14 @@ def main():
         cli.error("give an email file, or --history")
     elif not Path(args.file).is_file():
         cli.error(f"no such file: {args.file}")
-    elif not Path(args.file).read_bytes().strip():
-        cli.error(f"the email is empty: {args.file}")
+    else:
+        data = Path(args.file).read_bytes()
+        if not data.strip():
+            cli.error(f"the email is empty: {args.file}")
+        email = parse_email_bytes(data)
 
     if not (args.db or args.history):
-        report = analyze(parse_email(args.file))
+        report = analyze(email)
     else:
         # history imports this file, so it can't be imported at the top
         import history
@@ -563,7 +566,7 @@ def main():
             except history.DB_ERRORS as e:
                 sys.exit(f"could not read the history: {e}")
             return
-        report = analyze(parse_email(args.file), history=history.count_flagged)
+        report = analyze(email, history=history.count_flagged)
         try:
             history.save_scan(report, Path(args.file).name, "cli")
         except history.DB_ERRORS:

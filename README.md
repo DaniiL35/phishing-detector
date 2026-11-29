@@ -14,47 +14,12 @@ Indicators found (18):
   ...
 ```
 
-## Architecture
-
-![AWS architecture](docs/screenshots/architecture.png)
-
-The diagram's source is [`docs/screenshots/architecture.drawio`](docs/screenshots/architecture.drawio) (open it in draw.io).
-
-The ASG balances its 2 instances over the 3 AZs, so they normally run in two different AZs. The third AZ is where a replacement goes if an AZ fails or runs out of capacity. Each instance runs the app (FastAPI and the page) as a Docker container pulled from ECR.
-
-Terraform is in two stacks. `infra/bootstrap/` holds the long-lived, almost free parts: the state bucket, ECR and the SNS topic (local state). `infra/` is the environment, with its state in that bucket.
-
-## How to run
-
-Locally, from `app/` (needs [uv](https://docs.astral.sh/uv/)):
-
-```bash
-uv sync
-uv run detector.py samples/phish_01.eml      # scan an email, no setup needed
-export DATABASE_URL=sqlite:///history.db     # for the web app, --db and --history
-uv run uvicorn app:app --reload              # http://localhost:8000
-uv run pytest
-```
-
-On AWS, from the repo root (needs the AWS CLI in `eu-north-1`, Terraform ≥ 1.16, Docker and `just`). Put your email in `infra/bootstrap/terraform.tfvars` first (copy the `.example`).
-
-```bash
-just bootstrap           # once: state bucket, ECR, SNS email (confirm it)
-terraform -chdir=infra apply -target=aws_db_instance.main   # optional: start RDS early, it takes the longest
-just push                # build the image, tagged with the last commit that changed app/
-just apply               # the rest; ends when both instances are healthy, prints alb_url and dashboard_url
-just destroy             # delete the environment, the bootstrap stays
-just check-destroyed     # prints nothing if the state is empty and no EC2 instance, NAT gateway, load balancer or RDS is left
-just destroy-bootstrap   # optional: also delete the state bucket, ECR and the SNS topic (runs destroy first)
-```
-
-A new version is commit → `just push` → `just apply`: the newest image is deployed and an instance refresh replaces the instances one at a time.
-
 ## Detection script (CLI)
 
-`detector.py` scans an `.eml` file, or a `.txt` file with an email pasted into it, and prints the verdict, the score and every indicator with its evidence. Run it from `app/` (`-h` lists the options):
+`detector.py` scans an `.eml` file, or a `.txt` file with an email pasted into it, and prints the verdict, the score and every indicator with its evidence. Run it from `app/` with [uv](https://docs.astral.sh/uv/) (`-h` lists the options):
 
 ```bash
+uv sync                                          # once: install the dependencies
 uv run detector.py samples/phish_01.eml          # scan an email, no setup needed
 uv run detector.py samples/phish_01.eml --json   # the same report as JSON
 export DATABASE_URL=sqlite:///history.db         # needed for --db and --history
@@ -91,39 +56,6 @@ Samples in `app/samples/`:
 | `borderline_01.eml` | 35 | Suspicious: Reply-To on another domain and a `bit.ly` link |
 | `legit_01.eml` | 0 | A real-looking bank email with a bounce subdomain |
 
-## Web app
-
-The page (`static/index.html`) takes an uploaded `.eml` or `.txt`, or pasted text. It shows the verdict, a score bar, the points per category and every indicator. Below it is the scan history, where `Served by` shows the instance and AZ that answered, so you can see the ALB splitting the work.
-
-| Route | What it does |
-|---|---|
-| `GET /` | The page |
-| `GET /health` | `{"status": "ok"}` for the ALB health check. Doesn't touch the database |
-| `POST /api/scan` | Form field `file` or `text`. Returns the report as JSON, with `served_by` and `history_saved`. 400 if empty, 413 if over the upload limit |
-| `GET /api/history?limit=20` | The last scans, newest first. `limit` is clamped to 1–100 |
-
-| Environment variable | Used for |
-|---|---|
-| `DATABASE_URL` | Locally: `sqlite:///history.db`. A Postgres URL (`postgresql+psycopg://...`) works too |
-| `DB_SECRET_ARN`, `DB_HOST`, `DB_NAME`, `AWS_REGION` | On AWS, instead of `DATABASE_URL`: the password is read from Secrets Manager. Set by the EC2 user data |
-| `SERVED_BY` | Shown as `Served by`. On AWS the instance ID and AZ, default `local` |
-| `MAX_UPLOAD_MB` | The upload limit, default 5 |
-
-## Design
-
-- `parser.py` reads an `.eml` or pasted text into plain facts: sender, Reply-To, Return-Path, auth results, bodies, attachment names and types.
-- `detector.py` turns the facts into findings, a score and a verdict. It's also the CLI.
-- `history.py` saves and reads scans (SQLite locally, PostgreSQL on AWS).
-- `app.py` is the API and serves `static/index.html`. It has no detection logic of its own.
-
-The CLI and the web app call the same `analyze(email, history=...)`. The history lookup is passed in as a function (`count_flagged`), so the detection code never touches the database or AWS, and the tests run without either.
-
-A file counts as an email if it has at least one of `From`, `To`, `Subject`, `Date`, `Received` or `Message-ID`. Otherwise all of it is treated as pasted body text, so a first line like `Note: …` isn't read as a header.
-
-Lookalikes are caught by comparing the sender's domain name with the brand list (`meridianbank`, `paypal`, `microsoft`) after swapping lookalike letters (`rn`→`m`, `vv`→`w`, `0`→`o`, `1`→`l`). It's flagged if it's at least 85% similar to a brand or contains the brand's name, and isn't one of the brand's real domains.
-
-Nothing crashes on bad input. The page shows email content with `textContent` only (no stored XSS), and email content is never logged. The history keeps the filename, sender domain, score and verdict, not the email itself.
-
 ## Indicators and scoring
 
 | Category | Indicator | Points |
@@ -154,6 +86,70 @@ Nothing crashes on bad input. The page shows email content with `textContent` on
 
 "History of actions" means a log of every scan in the database (shown in the page and with `--history`), plus the History indicator that uses it.
 
+## Web app
+
+The page (`static/index.html`) takes an uploaded `.eml` or `.txt`, or pasted text. It shows the verdict, a score bar, the points per category and every indicator. Below it is the scan history, where `Served by` shows the instance and AZ that answered, so you can see the ALB splitting the work.
+
+Run it locally from `app/`:
+
+```bash
+export DATABASE_URL=sqlite:///history.db     # the scan history, the app won't start without a database
+uv run uvicorn app:app --reload              # http://localhost:8000
+```
+
+| Route | What it does |
+|---|---|
+| `GET /` | The page |
+| `GET /health` | `{"status": "ok"}` for the ALB health check. Doesn't touch the database |
+| `POST /api/scan` | Form field `file` or `text`. Returns the report as JSON, with `served_by` and `history_saved`. 400 if empty, 413 if over the upload limit |
+| `GET /api/history?limit=20` | The last scans, newest first. `limit` is clamped to 1–100 |
+
+| Environment variable | Used for |
+|---|---|
+| `DATABASE_URL` | Locally: `sqlite:///history.db`. A Postgres URL (`postgresql+psycopg://...`) works too |
+| `DB_SECRET_ARN`, `DB_HOST`, `DB_NAME`, `AWS_REGION` | On AWS, instead of `DATABASE_URL`: the password is read from Secrets Manager. Set by the EC2 user data |
+| `SERVED_BY` | Shown as `Served by`. On AWS the instance ID and AZ, default `local` |
+| `MAX_UPLOAD_MB` | The upload limit, default 5 |
+
+## Design
+
+- `parser.py` reads an `.eml` or pasted text into plain facts: sender, Reply-To, Return-Path, auth results, bodies, attachment names and types.
+- `detector.py` turns the facts into findings, a score and a verdict. It's also the CLI.
+- `history.py` saves and reads scans (SQLite locally, PostgreSQL on AWS).
+- `app.py` is the API and serves `static/index.html`. It has no detection logic of its own.
+
+The CLI and the web app call the same `analyze(email, history=...)`. The history lookup is passed in as a function (`count_flagged`), so the detection code never touches the database or AWS, and the tests run without either. Run the tests from `app/` with `uv run pytest`.
+
+A file counts as an email if it has at least one of `From`, `To`, `Subject`, `Date`, `Received` or `Message-ID`. Otherwise all of it is treated as pasted body text, so a first line like `Note: …` isn't read as a header.
+
+Lookalikes are caught by comparing the sender's domain name with the brand list (`meridianbank`, `paypal`, `microsoft`) after swapping lookalike letters (`rn`→`m`, `vv`→`w`, `0`→`o`, `1`→`l`). It's flagged if it's at least 85% similar to a brand or contains the brand's name, and isn't one of the brand's real domains.
+
+Nothing crashes on bad input. The page shows email content with `textContent` only (no stored XSS), and email content is never logged. The history keeps the filename, sender domain, score and verdict, not the email itself.
+
+## Architecture
+
+![AWS architecture](docs/screenshots/architecture.png)
+
+The ASG balances its 2 instances over the 3 AZs, so they normally run in two different AZs. The third AZ is where a replacement goes if an AZ fails or runs out of capacity. Each instance runs the app (FastAPI and the page) as a Docker container pulled from ECR.
+
+Terraform is in two stacks. `infra/bootstrap/` holds the long-lived, almost free parts: the state bucket, ECR and the SNS topic (local state). `infra/` is the environment, with its state in that bucket.
+
+## Deploy on AWS
+
+From the repo root (needs the AWS CLI in `eu-north-1`, Terraform ≥ 1.16, Docker and `just`). Put your email in `infra/bootstrap/terraform.tfvars` first (copy the `.example`).
+
+```bash
+just bootstrap           # once: state bucket, ECR, SNS email (confirm it)
+terraform -chdir=infra apply -target=aws_db_instance.main   # optional: start RDS early, it takes the longest
+just push                # build the image, tagged with the last commit that changed app/
+just apply               # the rest; ends when both instances are healthy, prints alb_url and dashboard_url
+just destroy             # delete the environment, the bootstrap stays
+just check-destroyed     # prints nothing if the state is empty and no EC2 instance, NAT gateway, load balancer or RDS is left
+just destroy-bootstrap   # optional: also delete the state bucket, ECR and the SNS topic (runs destroy first)
+```
+
+A new version is commit → `just push` → `just apply`: the newest image is deployed and an instance refresh replaces the instances one at a time.
+
 ## AWS decisions
 
 Where AWS has a managed feature, it's used instead of building one: ALB health checks and the ASG replace failed instances, RDS makes the DB password and keeps it in Secrets Manager, Session Manager replaces SSH and a bastion, and CloudWatch with SNS does the monitoring and alerts.
@@ -165,7 +161,7 @@ Where AWS has a managed feature, it's used instead of building one: ALB health c
 | **Permissions** | Instance role: SSM, CloudWatch agent, ECR read, and reading only the one DB secret. Terraform user (made by hand in the account, not in Terraform): CLI only, IAM limited to `phishing-detector-*` roles | Permissions boundary, short-lived credentials, a separate DB user |
 | **Security** | Instances and RDS in private subnets with no public IPs; each security group only accepts the layer in front; no SSH (Session Manager); IMDSv2; encrypted disks and DB; DB password made by RDS and kept in Secrets Manager; TLS to RDS; non-root container; 5 MB upload limit; no secrets in Git (`*.tfvars`, Terraform state and `.env` are git-ignored, only `terraform.tfvars.example` is committed) | HTTPS with a domain + ACM, WAF |
 
-A missing DB setting stops the app at startup, so a broken deploy never gets healthy and the old instances keep serving. A DB outage only degrades: scans keep working, history returns 500 and the 5XX alarm fires.
+A missing DB setting stops the app at startup, so a broken deploy never gets healthy and the old instances keep serving. A DB outage only degrades: scans keep working and the page says they weren't saved, the history returns 500, and the 5XX alarm fires once 5 requests fail within 5 minutes.
 
 ## Monitoring
 
@@ -183,11 +179,11 @@ Alarms email through SNS: fewer than 2 healthy targets for 2 minutes, and 5 or m
 
 ## Performance
 
-The app is stateless, so it scales out by adding instances behind the ALB. Each instance runs 2 uvicorn workers. Uploads are capped at 5 MB, and a dead database can't hang a scan (3 s connect timeout). In the rehearsal, about 1,000 scans in a minute through the ALB had an average response time of 25 ms (see the dashboard screenshot). Next steps: an index on `scans (sender_domain, verdict)` for the History lookup, and ElastiCache to cache reports of repeated emails.
+The app is stateless, so it scales out by adding instances behind the ALB. Each instance runs 2 uvicorn workers. Uploads are capped at 5 MB. If the database can't be reached, a scan still answers, just slower: it makes at most two database calls, and each gives up after 3 s. In the rehearsal, about 1,000 scans in a minute through the ALB had an average response time of 25 ms (see the dashboard screenshot). Next steps: an index on `scans (sender_domain, verdict)` for the History lookup, and ElastiCache to cache reports of repeated emails.
 
 ## Cost
 
-Small instances: 2 × `t3.micro` and a `db.t4g.micro` RDS (20 GB gp3, 1-day backups, the most the free plan allows). About $3 a day with everything up (the NAT gateway and ALB are most of it). There's an AWS Budgets alert (set up in the account, not in Terraform), and everything is destroyed when idle. RDS skips its final snapshot, so `just destroy` leaves only the bootstrap: the state bucket and the ECR images cost a few cents a month, and `just destroy-bootstrap` removes them too.
+Small instances: 2 × `t3.micro` and a `db.t4g.micro` RDS (20 GB gp3, 1-day backups). About $3 a day with everything up (the NAT gateway and ALB are most of it). There's an AWS Budgets alert (set up in the account, not in Terraform), and everything is destroyed when idle. RDS skips its final snapshot, so `just destroy` leaves only the bootstrap: the state bucket and the ECR images cost a few cents a month, and `just destroy-bootstrap` removes them too.
 
 ## Assumptions and limitations
 
