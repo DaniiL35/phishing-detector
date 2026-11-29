@@ -125,9 +125,11 @@ def test_links_edge_cases():
 def test_sender_brands():
     # (sender, points)
     cases = [
-        # brand with an extra word
+        # brand with an extra word, or with lookalike letters
         ('"Support" <help@meridianbank-security.com>', 30),
         ('"Support" <help@paypal-verify.com>', 30),
+        ('"Support" <help@paypa1.com>', 30),
+        ('"Support" <help@rnicrosoft.com>', 30),
         # brand without a space or with a dash
         ('"MeridianBank" <alerts@evil-mail.com>', 25),
         ('"Meridian-Bank Support" <alerts@evil-mail.com>', 25),

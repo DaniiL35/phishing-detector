@@ -45,6 +45,7 @@ KNOWN_BRANDS = {
     "paypal": {"paypal.com"},
     "microsoft": {"microsoft.com"},
 }
+LOOKALIKE_SWAPS = [("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l")]
 CATEGORIES = ["Links", "Sender", "Wording", "Attachments", "History"]
 AUTH_RULES = [
     (
@@ -341,8 +342,11 @@ def check_lookalike(email):
     """From domain looks like a brand's domain but isn't one."""
     domain = registered_domain(email["from_domain"])
     label = EXTRACT(domain or "").domain  # rneridianbank.com -> rneridianbank
+    # paypa1 -> paypal, so it's compared to the brand it fakes
+    for fake, real in LOOKALIKE_SWAPS:
+        label = label.replace(fake, real)
     for brand, real_domains in KNOWN_BRANDS.items():
-        # rneridianbank vs meridianbank is 0.88, paypal-verify contains paypal
+        # close to the brand (meridianbnk) or contains it (paypal-verify)
         similar = SequenceMatcher(None, label, brand).ratio() >= 0.85
         if (similar or brand in label) and domain not in real_domains:
             evidence = [f"{domain} looks like {brand}"]
