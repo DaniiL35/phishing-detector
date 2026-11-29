@@ -3,5 +3,5 @@ output "alb_url" {
 }
 
 output "dashboard_url" {
-  value = "https://eu-north-1.console.aws.amazon.com/cloudwatch/home?region=eu-north-1#dashboards/dashboard/${aws_cloudwatch_dashboard.main.dashboard_name}"
+  value = "https://${local.region}.console.aws.amazon.com/cloudwatch/home?region=${local.region}#dashboards/dashboard/${aws_cloudwatch_dashboard.main.dashboard_name}"
 }

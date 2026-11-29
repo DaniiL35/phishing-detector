@@ -1,10 +1,10 @@
 resource "aws_db_subnet_group" "main" {
-  name       = "phishing-detector"
+  name       = local.name
   subnet_ids = module.vpc.private_subnets
 }
 
 resource "aws_db_instance" "main" {
-  identifier     = "phishing-detector"
+  identifier     = local.name
   engine         = "postgres"
   engine_version = "18"
   instance_class = "db.t4g.micro"

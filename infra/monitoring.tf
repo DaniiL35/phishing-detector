@@ -1,11 +1,11 @@
 resource "aws_cloudwatch_log_group" "app" {
-  name              = "/phishing-detector/app"
+  name              = "/${local.name}/app"
   retention_in_days = 7
 }
 
 # made in bootstrap/
 data "aws_sns_topic" "alerts" {
-  name = "phishing-detector-alerts"
+  name = "${local.name}-alerts"
 }
 
 locals {
@@ -18,7 +18,7 @@ locals {
 }
 
 resource "aws_cloudwatch_dashboard" "main" {
-  dashboard_name = "phishing-detector"
+  dashboard_name = local.name
 
   dashboard_body = jsonencode({
     start = "-PT1H"
@@ -30,7 +30,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title     = "Are the instances healthy?"
-          region    = "eu-north-1"
+          region    = local.region
           view      = "singleValue"
           sparkline = true
           period    = 60
@@ -48,7 +48,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title  = "Memory and disk %"
-          region = "eu-north-1"
+          region = local.region
           view   = "gauge"
           stat   = "Average"
           period = 60
@@ -66,7 +66,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title  = "CPU % per instance"
-          region = "eu-north-1"
+          region = local.region
           view   = "gauge"
           period = 300
           yAxis  = { left = { min = 0, max = 100 } }
@@ -82,7 +82,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title                = "Traffic in the time range"
-          region               = "eu-north-1"
+          region               = local.region
           view                 = "singleValue"
           setPeriodToTimeRange = true
           metrics = [
@@ -99,7 +99,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title                = "Succeeding or failing?"
-          region               = "eu-north-1"
+          region               = local.region
           view                 = "pie"
           setPeriodToTimeRange = true
           stat                 = "Sum"
@@ -118,7 +118,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title  = "Scans by verdict"
-          region = "eu-north-1"
+          region = local.region
           view   = "pie"
           query  = "${local.parse_scan} | stats count(*) as scans by verdict"
         }
@@ -130,7 +130,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title  = "Scans per instance"
-          region = "eu-north-1"
+          region = local.region
           view   = "bar"
           query  = "${local.parse_scan} | stats count(*) as scans by instance"
         }
@@ -142,7 +142,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title  = "Errors and warnings"
-          region = "eu-north-1"
+          region = local.region
           view   = "table"
           query  = "${local.logs} | fields @timestamp, @logStream, @message | filter @message like /(?i)error|warning|exception|traceback/ | sort @timestamp desc | limit 20"
         }
@@ -154,7 +154,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         height = 6
         properties = {
           title  = "App logs"
-          region = "eu-north-1"
+          region = local.region
           view   = "table"
           query  = "${local.logs} | fields @timestamp, @logStream, @message | filter @message not like \"GET /health\" | sort @timestamp desc | limit 20"
         }
@@ -164,23 +164,23 @@ resource "aws_cloudwatch_dashboard" "main" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "unhealthy" {
-  alarm_name          = "phishing-detector-unhealthy"
-  alarm_description   = "Fewer than 2 healthy instances behind the load balancer"
+  alarm_name          = "${local.name}-unhealthy"
+  alarm_description   = "Fewer than ${local.instances} healthy instances. The Auto Scaling group replaces the failed one in about 4 minutes. If it stays in ALARM, check the target group health reason and docker logs (Session Manager)."
   namespace           = "AWS/ApplicationELB"
   metric_name         = "HealthyHostCount"
   dimensions          = { TargetGroup = local.tg, LoadBalancer = local.alb }
   statistic           = "Minimum"
   period              = 60
   evaluation_periods  = 2
-  threshold           = 2
+  threshold           = local.instances
   comparison_operator = "LessThanThreshold"
   alarm_actions       = [data.aws_sns_topic.alerts.arn]
   ok_actions          = [data.aws_sns_topic.alerts.arn]
 }
 
 resource "aws_cloudwatch_metric_alarm" "errors" {
-  alarm_name          = "phishing-detector-5xx"
-  alarm_description   = "5 or more 5XX errors from the app in 5 minutes"
+  alarm_name          = "${local.name}-5xx"
+  alarm_description   = "5 or more 5XX errors from the app in 5 minutes. Often RDS is down: scans still work, the history fails. Check the Errors and warnings widget and RDS."
   namespace           = "AWS/ApplicationELB"
   metric_name         = "HTTPCode_Target_5XX_Count"
   dimensions          = { LoadBalancer = local.alb }

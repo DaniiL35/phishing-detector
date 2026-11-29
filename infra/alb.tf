@@ -1,12 +1,12 @@
 resource "aws_lb" "app" {
-  name            = "phishing-detector"
+  name            = local.name
   subnets         = module.vpc.public_subnets
   security_groups = [aws_security_group.alb.id]
 }
 
 resource "aws_lb_target_group" "app" {
-  name     = "phishing-detector"
-  port     = 8000
+  name     = local.name
+  port     = local.app_port
   protocol = "HTTP"
   vpc_id   = module.vpc.vpc_id
 

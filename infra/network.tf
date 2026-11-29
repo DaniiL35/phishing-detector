@@ -2,11 +2,11 @@ module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
   version = "~> 6.9"
 
-  name = "phishing-detector"
+  name = local.name
   cidr = "10.0.0.0/16"
 
   # 3 AZs so the ASG has somewhere to go when one AZ runs out of t3.micro
-  azs             = ["eu-north-1a", "eu-north-1b", "eu-north-1c"]
+  azs             = [for az in ["a", "b", "c"] : "${local.region}${az}"]
   public_subnets  = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
   private_subnets = ["10.0.11.0/24", "10.0.12.0/24", "10.0.13.0/24"]
 
@@ -15,7 +15,7 @@ module "vpc" {
 }
 
 resource "aws_security_group" "alb" {
-  name        = "phishing-detector-alb"
+  name        = "${local.name}-alb"
   description = "Load balancer: HTTP from the internet"
   vpc_id      = module.vpc.vpc_id
 
@@ -36,14 +36,14 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_security_group" "app" {
-  name        = "phishing-detector-app"
-  description = "App instances: port 8000 from the load balancer only"
+  name        = "${local.name}-app"
+  description = "App instances: port ${local.app_port} from the load balancer only"
   vpc_id      = module.vpc.vpc_id
 
   ingress {
     description     = "App port from the load balancer"
-    from_port       = 8000
-    to_port         = 8000
+    from_port       = local.app_port
+    to_port         = local.app_port
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
@@ -57,7 +57,7 @@ resource "aws_security_group" "app" {
 }
 
 resource "aws_security_group" "db" {
-  name        = "phishing-detector-db"
+  name        = "${local.name}-db"
   description = "Database: Postgres from the app instances only"
   vpc_id      = module.vpc.vpc_id
 

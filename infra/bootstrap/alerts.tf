@@ -4,7 +4,7 @@ variable "alert_email" {
 }
 
 resource "aws_sns_topic" "alerts" {
-  name = "phishing-detector-alerts"
+  name = "${local.name}-alerts"
 }
 
 # here and not in infra/, so the email is confirmed once and survives destroy

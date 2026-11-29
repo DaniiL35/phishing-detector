@@ -17,13 +17,19 @@ terraform {
   }
 }
 
-# profile comes from AWS_PROFILE (set it in your shell)
+locals {
+  name      = "phishing-detector"
+  region    = "eu-north-1" # the backend above can't use it
+  instances = 2
+  app_port  = 8000
+}
+
 provider "aws" {
-  region = "eu-north-1"
+  region = local.region
 
   default_tags {
     tags = {
-      Project   = "phishing-detector"
+      Project   = local.name
       ManagedBy = "terraform"
       Stack     = "main"
     }

@@ -12,12 +12,17 @@ terraform {
   }
 }
 
-provider "aws" {
+locals {
+  name   = "phishing-detector"
   region = "eu-north-1"
+}
+
+provider "aws" {
+  region = local.region
 
   default_tags {
     tags = {
-      Project   = "phishing-detector"
+      Project   = local.name
       ManagedBy = "terraform"
       Stack     = "bootstrap"
     }
@@ -27,7 +32,7 @@ provider "aws" {
 data "aws_caller_identity" "current" {}
 
 resource "aws_s3_bucket" "tfstate" {
-  bucket        = "phishing-detector-tfstate-${data.aws_caller_identity.current.account_id}"
+  bucket        = "${local.name}-tfstate-${data.aws_caller_identity.current.account_id}"
   force_destroy = true
 }
 
@@ -49,7 +54,7 @@ resource "aws_s3_bucket_public_access_block" "tfstate" {
 }
 
 resource "aws_ecr_repository" "app" {
-  name = "phishing-detector"
+  name = local.name
 
   force_delete = true
 
