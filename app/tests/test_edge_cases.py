@@ -1,11 +1,13 @@
 from pathlib import Path
 
+import history
 from detector import (
     check_attachments,
     check_brand_name,
     check_links,
     check_lookalike,
     check_url,
+    registered_domain,
 )
 from parser import parse_email_bytes
 
@@ -140,6 +142,10 @@ def test_sender_brands():
         email = email_from(sender)
         assert total(check_brand_name(email) + check_lookalike(email)) == points, sender
 
+    # a brand name with no domain says "unknown", not "None"
+    evidence = check_brand_name(email_from("PayPal <security>"))[0]["evidence"]
+    assert evidence == ["PayPal <unknown>"]
+
 
 # --- Attachments ---
 
@@ -152,6 +158,8 @@ def test_attachments():
         # python doesn't know x-msdownload: only the dangerous extension
         (b'attachment; filename="setup.exe"', b"application/x-msdownload", 30),
         (b'attachment; filename="report.docm"', b"application/octet-stream", 20),
+        # windows drops the trailing dot, so this is still a .pdf.exe
+        (b'attachment; filename="invoice.pdf.exe."', b"application/octet-stream", 50),
     ]
     for disposition, content_type, points in cases:
         email = email_with_attachment(disposition, content_type)
@@ -166,6 +174,23 @@ def test_page_does_not_use_innerhtml():
     assert "innerHTML" not in Path("static/index.html").read_text()
 
 
-# TODO history check:
-# - count_flagged(None) should be 0, or every pasted email "matches" every other pasted email
-# - A.EVIL.XYZ and b.evil.xyz should count as the same sender
+# --- History ---
+
+
+def test_history_matches_senders(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/test.db")
+    monkeypatch.setattr(history, "_engine", None)
+    phishing = {
+        "subject": None,
+        "score": 100,
+        "verdict": "Likely phishing",
+        "findings": [],
+    }
+
+    # pasted emails have no sender, so they never match each other
+    history.save_scan({**phishing, "from_domain": None}, "pasted", "test")
+    assert history.count_flagged(None) == 0
+
+    # upper case and another subdomain are the same sender
+    history.save_scan({**phishing, "from_domain": "A.EVIL.XYZ"}, "a.eml", "test")
+    assert history.count_flagged(registered_domain("b.evil.xyz")) == 1

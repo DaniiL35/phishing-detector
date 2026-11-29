@@ -111,6 +111,9 @@ def save_scan(report, source, served_by):
 
 def count_flagged(sender_domain):
     """How many earlier scans from this domain were Likely phishing (0 if the database is down)."""
+    # None would match every pasted email (sender_domain IS NULL)
+    if sender_domain is None:
+        return 0
     query = (
         sa.select(sa.func.count())
         .select_from(scans)

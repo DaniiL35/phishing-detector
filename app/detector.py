@@ -333,7 +333,7 @@ def check_brand_name(email):
     domain = registered_domain(email["from_domain"])
     for brand, real_domains in KNOWN_BRANDS.items():
         if brand in name and domain not in real_domains:
-            evidence = [f"{email['from_name']} <{domain}>"]
+            evidence = [f"{email['from_name']} <{domain or 'unknown'}>"]
             return [finding("Sender", "Display name fakes a brand", 25, evidence)]
     return []
 
@@ -398,7 +398,7 @@ def check_attachments(email):
     for att in email["attachments"]:
         if att["filename"] is None:
             continue
-        path = Path(att["filename"].lower())
+        path = Path(att["filename"].lower().rstrip(". "))
         # "statement.pdf.exe" -> [".pdf", ".exe"] and ".exe"
         exts, last = path.suffixes, path.suffix
         hits = []
