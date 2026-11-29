@@ -53,9 +53,9 @@ resource "aws_iam_instance_profile" "app" {
 
 resource "aws_launch_template" "app" {
   name = "phishing-detector"
-  # latest amazon linux 2023 for arm, looked up at launch
-  image_id      = "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
-  instance_type = "t4g.micro"
+  # latest amazon linux 2023 
+  image_id      = "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+  instance_type = "t3.micro"
 
   iam_instance_profile {
     arn = aws_iam_instance_profile.app.arn

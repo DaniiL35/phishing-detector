@@ -5,7 +5,7 @@ module "vpc" {
   name = "phishing-detector"
   cidr = "10.0.0.0/16"
 
-  # 3 AZs so the ASG has somewhere to go when one AZ runs out of t4g.micro
+  # 3 AZs so the ASG has somewhere to go when one AZ runs out of t3.micro
   azs             = ["eu-north-1a", "eu-north-1b", "eu-north-1c"]
   public_subnets  = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
   private_subnets = ["10.0.11.0/24", "10.0.12.0/24", "10.0.13.0/24"]
