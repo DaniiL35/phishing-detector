@@ -210,7 +210,7 @@ If the site is down: dashboard → target group health reason → Session Manage
 - **Per instance.** 2 uvicorn workers, uploads capped at 5 MB. A `t3.micro` has a 10% CPU baseline and spends CPU credits above it. It runs in unlimited mode (the default), so it isn't throttled, but long busy periods cost extra.
 - **Database.** If it can't be reached, a scan still answers, just slower: at most two database calls, each gives up after 3 s.
 - **Cache.** A phishing campaign sends the same email to many people. ElastiCache (Valkey, one `cache.t4g.micro`) keeps each email's report for an hour, shared by all instances, so only the first scan runs the checks. Later scans only add the History lookup. If the cache is down, a scan waits at most 0.4 s more (two 0.2 s timeouts, no retries), which stays under the 1 s latency alarm.
-- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. In the rehearsal before the cache, about 4,000 scans a minute had a p95 of about 70 ms, with the busiest instance at about 30% CPU. It sends the same email every time, so with the cache nearly every scan is a hit.
+- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. It sends the same email every time, so with the cache nearly every scan is a hit. At about 4,000 scans a minute, p95 was about 70 ms before the cache and about 30 ms with it, and the busiest instance went from about 30% to about 12% CPU.
 - **Next step:** an index on `scans (sender_domain, verdict)` for the History lookup.
 
 ## Cost
@@ -234,9 +234,11 @@ Measured on 29 Nov 2026, the way the demo goes:
 
 | Step | Result |
 |---|---|
-| Pre-create RDS (`-target`, 9 resources) | 7 min 51 s |
-| `just apply` (the rest) | 5 min 04 s, both targets healthy in 2 AZs |
-| `just load` (2 minutes, 20 in parallel) | 8,105 scans, all 200, about 4,000 a minute, split evenly between the instances. p95 about 70 ms, busiest instance about 30% CPU, no alarm |
+| Pre-create RDS and the cache (`-target`, 12 resources) | 9 min 11 s. The cache is the slowest (8 min 52 s, RDS 7 min 30 s) |
+| `just apply` (the rest, 44 resources) | 4 min 42 s, both targets healthy in 2 AZs |
+| `just load` (2 minutes, 20 in parallel), before the cache | 8,105 scans, all 200, about 4,000 a minute, split evenly between the instances. p95 about 70 ms, busiest instance about 30% CPU, no alarm |
+| `just load` with the cache | 8,451 scans, all 200, 1 cache miss. p95 26–33 ms, busiest instance about 12% CPU, no alarm |
+| Database drill: reboot RDS while scanning | RDS down for 19 s. Scans kept answering 200, a few with `history_saved: false`. `db-errors` fired after 56 s, and RDS reported its shutdown and restart to the event subscription |
 | Failure drill: `docker stop app` on one instance | Target unhealthy after about 22 s, replacement launched after 1 min, 2 healthy again after 3 min. The ASG's emails came at 1 and 2 min, with the cause: *"an instance was taken out of service in response to an ELB system health check failure"*. The `unhealthy` alarm fired at about 4 min and was OK at about 6 min |
 | Deploy (`just push` + `just apply`) | 27 s, then an instance refresh of 5 min 36 s: the 2 new instances started first (4 running), were healthy after about 2 min, then the old 2 were removed. Never fewer than 2 healthy, no alarm |
 | `just destroy` (43 resources) | 3 min 23 s, `just check-destroyed` empty |
@@ -246,6 +248,7 @@ What it showed, and what changed because of it:
 - **The alarm is late, the ASG's email isn't.** ALB metrics reach CloudWatch 1–2 minutes late, so the `unhealthy` alarm fires after the replacement is already healthy. The ASG fixes the problem, and its emails (launch and termination, with the cause) now say what happened before the alarm does.
 - **A few requests fail before the health check notices.** Until 2 checks fail, the ALB still sends requests to the dead instance: with checks every 15 s, 3 of 64 scans failed in the first 30 s. Checks are now every 10 s, and the instance was out after about 22 s.
 - **Deploys no longer drop to one instance.** With the refresh keeping only 50% healthy, one instance served alone for a few minutes and the alarm fired. New instances now start first (`min_healthy_percentage = 100`, `max_healthy_percentage = 200`): 2 healthy the whole time, no alarm, and faster (5 min 36 s instead of 8 min 28 s).
+- **The cache halves the response time.** Under the same load, p95 went from about 70 ms to about 30 ms and the busiest instance from about 30% to about 12% CPU. Both instances share it: the first scan missed on one instance, the next one hit on the other.
 - **There's headroom.** 4,000 scans a minute kept p95 at about 70 ms and the busiest instance at about 30% CPU. The `cpu-high` alarm (80%) says when that runs out.
 
 ## Screenshots
@@ -256,7 +259,7 @@ Click an image to see it full size.
   <tr>
     <td rowspan="3" align="center" valign="top">
       <a href="docs/screenshots/01-scan-phishing.png"><img src="docs/screenshots/01-scan-phishing.png" alt="Scan result and history" width="320"></a><br>
-      <sub>Scan of <code>phish_01.eml</code>: 100/100. The history shows scans served from <code>eu-north-1a</code> and <code>1b</code></sub>
+      <sub>Scan of <code>phish_01.eml</code>: 100/100, from the cache (footer). The history shows scans served from <code>eu-north-1a</code> and <code>1b</code></sub>
     </td>
     <td align="center" valign="top">
       <a href="docs/screenshots/02-target-group.png"><img src="docs/screenshots/02-target-group.png" alt="Target group with 2 healthy targets" width="520"></a><br>
@@ -266,7 +269,7 @@ Click an image to see it full size.
   <tr>
     <td align="center" valign="top">
       <a href="docs/screenshots/03-dashboard.png"><img src="docs/screenshots/03-dashboard.png" alt="CloudWatch dashboard" width="520"></a><br>
-      <sub>The dashboard after <code>just load</code> (8.1K scans, 0% 5XX, p95 67 ms) and the failure drill (the dip in healthy instances)</sub>
+      <sub>The dashboard after <code>just load</code> with the cache (8.5K scans, p95 28.9 ms, up to 4.5K cache hits a minute) and the database drill (<code>db-errors</code> in ALARM, its errors in Errors and warnings)</sub>
     </td>
   </tr>
   <tr>
@@ -279,6 +282,12 @@ Click an image to see it full size.
     <td colspan="2" align="center" valign="top">
       <a href="docs/screenshots/05-alert-emails.png"><img src="docs/screenshots/05-alert-emails.png" alt="Alert emails from the failure drill" width="860"></a><br>
       <sub>Alert emails from the failure drill, newest first: the Auto Scaling termination email (18:21) arrives before the alarm (18:23), which goes back to OK</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <a href="docs/screenshots/06-alarms.png"><img src="docs/screenshots/06-alarms.png" alt="All alarms after the database drill" width="860"></a><br>
+      <sub>All 8 alarms and their conditions after the database drill: <code>db-errors</code> in ALARM, the rest OK</sub>
     </td>
   </tr>
 </table>
