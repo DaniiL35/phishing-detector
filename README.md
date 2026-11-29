@@ -178,16 +178,17 @@ A missing DB setting stops the app at startup, so a broken deploy never gets hea
 
 ## Monitoring
 
-All in CloudWatch, built by Terraform in `infra/monitoring.tf`. The dashboard (`dashboard_url`) starts with every alarm's state, then answers each question:
+All in CloudWatch, built by Terraform in `infra/monitoring.tf`. The dashboard (`dashboard_url`) starts with every alarm's state, then answers each question. Graphs with an alarm show its threshold as a line:
 
 | Question | Dashboard | Alarm (emails when it fires and when it's OK again) |
 |---|---|---|
-| Are the instances healthy? | Healthy / unhealthy targets, EC2 status checks | `unhealthy`: fewer than 2 healthy for 2 min |
-| CPU and system resources? | CPU % per instance; memory and disk % (CloudWatch agent) | `cpu-high`: an instance over 80% for 5 min. `memory-high`: over 85% for 5 min |
+| Are the instances healthy? | Healthy % of desired, EC2 status checks | `unhealthy-warning`: < 100% of desired healthy for 2 min (e.g. 1 of 2 off). `unhealthy-critical`: < 50% healthy for 2 min (0 of 2) |
+| CPU and system resources? | CPU % per instance; memory and disk % (CloudWatch agent) | `cpu-high`: an instance over 80% for 5 min. `memory-high` / `disk-high`: over 85% for 5 min |
 | Requests to the load balancer? | Requests per minute, total and per instance | |
 | Succeeding or failing? | 2XX / 4XX / 5XX share, 5XX % in the time range | `5xx-rate`: over 5% of requests in 2 of 3 min. `db-errors`: the app couldn't reach the database |
 | Is it fast? | Response time p50 / p95 / p99, and per endpoint | `latency-p95`: over 1 s in 3 of 5 min |
-| Is the cache helping? | Cache hits (the same email again) and misses (a new one) per minute | None: the app works without the cache, and `cache unavailable` warnings show in Errors and warnings |
+| Is the database OK? | RDS CPU, connections, free storage | RDS emails its own outages, restarts, stops and low storage (event subscription) |
+| Is the cache helping? | Cache hits (the same email again), misses (a new one) and errors per minute | None: the app works without the cache |
 | App logs? | Errors and warnings, latest logs, scans by verdict and per instance | |
 
 Why the alarms look like this:
@@ -195,7 +196,7 @@ Why the alarms look like this:
 - **The worst instance, not the average.** CPU and memory alarm on the busiest instance, so one stuck instance isn't hidden by an idle one.
 - **A rate, not a count.** 5 errors is a lot at 10 requests a minute and nothing at 1,000. It counts the load balancer's own 502/503/504 too (no healthy instance, app crashed mid-request), not only the app's 5XX.
 - **p95, not the average.** An average of 25 ms can hide 1 in 20 users waiting seconds.
-- **The DB outage the ALB can't see.** A scan still returns 200 when RDS is down (`history_saved: false`), so a log metric filter counts the app's `could not save the scan` / `could not read the history` lines.
+- **The DB outage the ALB can't see.** A scan still returns 200 when RDS is down (`history_saved: false`), so a log metric filter counts the app's `could not save the scan` / `could not read the history` lines. That needs traffic, so RDS also emails its own outages, even when nobody uses the site.
 - **Alarms are 1–2 minutes late** (ALB metrics arrive late), so the Auto Scaling group also emails each launch and termination as it happens, with the reason (e.g. failed ELB health check). In the failure drill they arrived 1–2 minutes before the alarm (see [screenshots](#screenshots)).
 
 **Logs:** CloudWatch Logs `/phishing-detector/app` (`logs_url`), one stream per instance, kept 7 days. One line per request (`request method=POST path=/api/scan status=200 ms=12.3`; unknown paths are logged as `other` and `/health` is left out) and per scan (`scan verdict=... score=...`, never the email itself). The dashboard reads them with Logs Insights.

@@ -117,6 +117,8 @@ resource "aws_autoscaling_group" "app" {
   max_size            = local.instances * 2
   vpc_zone_identifier = module.vpc.private_subnets
   target_group_arns   = [aws_lb_target_group.app.arn]
+  # expose GroupDesiredCapacity so the percentage health alarms divide by desired capacity
+  enabled_metrics = ["GroupDesiredCapacity"]
 
   # use the ALB health check, not only the EC2 one
   health_check_type         = "ELB"

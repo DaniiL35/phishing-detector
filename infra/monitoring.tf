@@ -13,12 +13,28 @@ locals {
   tg     = aws_lb_target_group.app.arn_suffix
   asg    = aws_autoscaling_group.app.name
   notify = [data.aws_sns_topic.alerts.arn]
+  db     = aws_db_instance.main.identifier
   # phishing-detector-001
   cache = tolist(aws_elasticache_replication_group.main.member_clusters)[0]
 
   logs          = "SOURCE '${aws_cloudwatch_log_group.app.name}'"
   parse_scan    = "${local.logs} | parse @message \"verdict=* score=* served_by=* (*)\" as verdict, score, instance, az | filter ispresent(verdict)"
   parse_request = "${local.logs} | parse @message \"request method=* path=* status=* ms=*\" as method, path, status, ms | filter ispresent(ms)"
+
+  # two severity levels for healthy capacity %: warning when any instance is down (e.g. 1/2 = 50%),
+  # critical when under half of desired capacity is healthy (e.g. 0/2 = 0%)
+  health_alarms = {
+    warning = {
+      name        = "${local.name}-unhealthy-warning"
+      threshold   = 100
+      description = "[ORANGE / WARNING] Fewer than 100% of desired instances are healthy  for 2 minutes. The Auto Scaling group replaces the failed one in about 4 minutes (its email says which one and why). If it stays in ALARM, check the target group health reason and docker logs (Session Manager)."
+    }
+    critical = {
+      name        = "${local.name}-unhealthy-critical"
+      threshold   = 50
+      description = "[RED / CRITICAL] Fewer than 50% of desired instances are healthy  for 2 minutes. Check the target group health reason, Auto Scaling emails and docker logs (Session Manager)."
+    }
+  }
 }
 
 # a scan still returns 200 when the database is down, so the ALB doesn't see it: count the app's log lines instead
@@ -32,6 +48,27 @@ resource "aws_cloudwatch_log_metric_filter" "db_errors" {
     namespace = local.name
     value     = "1"
   }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "cache_errors" {
+  name           = "cache-errors"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "\"cache unavailable\""
+
+  metric_transformation {
+    name      = "CacheErrors"
+    namespace = local.name
+    value     = "1"
+  }
+}
+
+# db-errors needs traffic; RDS emails its own outages even when nobody uses the site
+resource "aws_db_event_subscription" "main" {
+  name             = local.name
+  sns_topic        = data.aws_sns_topic.alerts.arn
+  source_type      = "db-instance"
+  source_ids       = [aws_db_instance.main.identifier]
+  event_categories = ["availability", "failure", "low storage", "maintenance", "notification"]
 }
 
 # an email within seconds when the ASG launches or replaces an instance, with the reason
@@ -49,20 +86,47 @@ resource "aws_autoscaling_notification" "app" {
 # ---- alarms: each one emails when it fires and when it's OK again ----
 
 resource "aws_cloudwatch_metric_alarm" "unhealthy" {
-  alarm_name          = "${local.name}-unhealthy"
-  alarm_description   = "Fewer than ${local.instances} healthy instances for 2 minutes. The Auto Scaling group replaces the failed one in about 4 minutes (its email says which one and why). If it stays in ALARM, check the target group health reason and docker logs (Session Manager)."
-  namespace           = "AWS/ApplicationELB"
-  metric_name         = "HealthyHostCount"
-  dimensions          = { TargetGroup = local.tg, LoadBalancer = local.alb }
-  statistic           = "Minimum"
-  period              = 60
-  evaluation_periods  = 2
-  threshold           = local.instances
+  for_each = local.health_alarms
+
+  alarm_name          = each.value.name
+  alarm_description   = each.value.description
+  threshold           = each.value.threshold
   comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 2
   # no health data is treated as unhealthy
   treat_missing_data = "breaching"
   alarm_actions      = local.notify
   ok_actions         = local.notify
+
+  # % of desired capacity instead of a raw host count, so thresholds hold if desired_capacity changes
+  metric_query {
+    id          = "pct"
+    expression  = "100 * healthy / desired"
+    label       = "Healthy %"
+    return_data = true
+  }
+
+  metric_query {
+    id = "healthy"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "HealthyHostCount"
+      dimensions  = { TargetGroup = local.tg, LoadBalancer = local.alb }
+      stat        = "Minimum"
+      period      = 60
+    }
+  }
+
+  metric_query {
+    id = "desired"
+    metric {
+      namespace   = "AWS/AutoScaling"
+      metric_name = "GroupDesiredCapacity"
+      dimensions  = { AutoScalingGroupName = local.asg }
+      stat        = "Maximum"
+      period      = 60
+    }
+  }
 }
 
 resource "aws_cloudwatch_metric_alarm" "cpu" {
@@ -86,6 +150,21 @@ resource "aws_cloudwatch_metric_alarm" "memory" {
   alarm_description   = "An instance has been above 85% memory for 5 minutes (a t3.micro has 1 GB). Check the memory widget and `docker stats` (Session Manager). Fix: fewer uvicorn workers or a bigger instance."
   namespace           = "CWAgent"
   metric_name         = "mem_used_percent"
+  dimensions          = { AutoScalingGroupName = local.asg }
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = 85
+  comparison_operator = "GreaterThanThreshold"
+  alarm_actions       = local.notify
+  ok_actions          = local.notify
+}
+
+resource "aws_cloudwatch_metric_alarm" "disk" {
+  alarm_name          = "${local.name}-disk-high"
+  alarm_description   = "An instance's root disk has been above 85% for 5 minutes. Check `df -h` and `docker system df` (Session Manager). Fix: `docker image prune` or a bigger volume."
+  namespace           = "CWAgent"
+  metric_name         = "disk_used_percent"
   dimensions          = { AutoScalingGroupName = local.asg }
   statistic           = "Maximum"
   period              = 60
@@ -202,30 +281,37 @@ resource "aws_cloudwatch_dashboard" "main" {
         properties = {
           title = "Alarms"
           alarms = [
-            aws_cloudwatch_metric_alarm.unhealthy.arn,
+            aws_cloudwatch_metric_alarm.unhealthy["warning"].arn,
+            aws_cloudwatch_metric_alarm.unhealthy["critical"].arn,
             aws_cloudwatch_metric_alarm.errors.arn,
             aws_cloudwatch_metric_alarm.latency.arn,
             aws_cloudwatch_metric_alarm.cpu.arn,
             aws_cloudwatch_metric_alarm.memory.arn,
+            aws_cloudwatch_metric_alarm.disk.arn,
             aws_cloudwatch_metric_alarm.db_errors.arn,
           ]
         }
       },
-      # healthy and unhealthy targets, plus EC2's own status check
+      # Healthy % with the alarm lines, EC2 status check on the right
       {
         type   = "metric"
         width  = 8
         height = 6
         properties = {
-          title     = "Are the instances healthy?"
-          region    = local.region
-          view      = "singleValue"
-          sparkline = true
-          period    = 60
+          title  = "Are the instances healthy?"
+          region = local.region
+          view   = "timeSeries"
+          period = 60
+          yAxis  = { left = { min = 0 }, right = { min = 0 } }
+          annotations = { horizontal = [
+            { label = "Warning", value = 100, color = "#ff7f0e" },
+            { label = "Critical", value = 50, color = "#d62728" },
+          ] }
           metrics = [
-            ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb, { label = "Healthy", stat = "Minimum", color = "#2ca02c" }],
-            ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb, { label = "Unhealthy", stat = "Maximum", color = "#d62728" }],
-            ["AWS/EC2", "StatusCheckFailed", "AutoScalingGroupName", local.asg, { label = "Status check failed", stat = "Maximum", color = "#ff7f0e" }],
+            ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.alb, { id = "healthy", stat = "Minimum", visible = false }],
+            ["AWS/AutoScaling", "GroupDesiredCapacity", "AutoScalingGroupName", local.asg, { id = "desired", stat = "Maximum", visible = false }],
+            [{ id = "pct", expression = "100 * healthy / desired", label = "Healthy %", color = "#2ca02c" }],
+            ["AWS/EC2", "StatusCheckFailed", "AutoScalingGroupName", local.asg, { label = "Status check failed", stat = "Maximum", color = "#9467bd", yAxis = "right" }],
           ]
         }
       },
@@ -259,7 +345,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           stat        = "Maximum"
           period      = 60
           yAxis       = { left = { min = 0, max = 100 } }
-          annotations = { horizontal = [{ label = "Memory alarm", value = 85, color = "#d62728" }] }
+          annotations = { horizontal = [{ label = "Alarm", value = 85, color = "#d62728" }] }
           metrics = [
             ["CWAgent", "mem_used_percent", "AutoScalingGroupName", local.asg, { label = "Memory" }],
             ["CWAgent", "disk_used_percent", "AutoScalingGroupName", local.asg, { label = "Disk /" }],
@@ -327,10 +413,11 @@ resource "aws_cloudwatch_dashboard" "main" {
         width  = 8
         height = 6
         properties = {
-          title  = "Response time (p95 alarm at 1 s)"
-          region = local.region
-          view   = "timeSeries"
-          period = 60
+          title       = "Response time (p95 alarm at 1 s)"
+          region      = local.region
+          view        = "timeSeries"
+          period      = 60
+          annotations = { horizontal = [{ label = "p95 alarm", value = 1, color = "#d62728" }] }
           metrics = [
             ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.alb, { label = "p50", stat = "p50" }],
             ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.alb, { label = "p95", stat = "p95" }],
@@ -386,13 +473,30 @@ resource "aws_cloudwatch_dashboard" "main" {
           query  = "${local.parse_scan} | stats count(*) as scans by instance"
         }
       },
+      {
+        type   = "metric"
+        width  = 12
+        height = 6
+        properties = {
+          title     = "Database (RDS)"
+          region    = local.region
+          view      = "singleValue"
+          sparkline = true
+          period    = 60
+          metrics = [
+            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.db, { label = "CPU %", stat = "Maximum" }],
+            ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.db, { label = "Connections", stat = "Maximum" }],
+            ["AWS/RDS", "FreeStorageSpace", "DBInstanceIdentifier", local.db, { label = "Free storage (bytes)", stat = "Minimum" }],
+          ]
+        }
+      },
       # hits are repeated emails, misses new ones
       {
         type   = "metric"
-        width  = 24
+        width  = 12
         height = 6
         properties = {
-          title  = "Cache hits and misses per minute"
+          title  = "Cache hits, misses and errors per minute"
           region = local.region
           view   = "timeSeries"
           stat   = "Sum"
@@ -400,6 +504,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           metrics = [
             ["AWS/ElastiCache", "CacheHits", "CacheClusterId", local.cache, { label = "Hits (same email again)", color = "#2ca02c" }],
             ["AWS/ElastiCache", "CacheMisses", "CacheClusterId", local.cache, { label = "Misses (new email)", color = "#ff7f0e" }],
+            [local.name, "CacheErrors", { label = "Errors (cache unavailable)", color = "#d62728" }],
           ]
         }
       },
