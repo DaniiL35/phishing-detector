@@ -5,11 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Phishing Detector</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
-  textarea { width: 100%; height: 150px; font-family: monospace; }
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; background: #f5f6f8; }
+  .card { background: #fff; border: 1px solid #e2e4e8; border-radius: 8px; padding: .5rem 1.25rem 1rem; margin-top: 1rem; }
+  .muted { color: #666; font-size: .9rem; }
+  textarea { width: 100%; height: 150px; font-family: monospace; box-sizing: border-box; }
   table { width: 100%; border-collapse: collapse; margin-top: .5rem; font-size: .9rem; }
   th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; vertical-align: top; }
-  #verdict { padding: .8rem 1rem; border-radius: 6px; font-weight: bold; margin-top: 1rem; }
+  #verdict { display: flex; justify-content: space-between; padding: .8rem 1rem; border-radius: 6px; font-weight: bold; font-size: 1.3rem; margin-top: 1rem; }
+  .bar { height: 10px; background: #e2e4e8; border-radius: 5px; margin-top: .75rem; overflow: hidden; }
+  #bar { height: 100%; background: currentColor; }
   .low { background: #e3f6e8; color: #145a2a; }
   .suspicious { background: #fff4d6; color: #7a5300; }
   .phishing { background: #fde2e2; color: #8a1414; }
@@ -20,27 +24,34 @@
 </head>
 <body>
 <h1>Phishing Detector</h1>
+<p class="muted">Checks an email's links, sender, wording and attachments, and whether its sender was flagged before.</p>
 
-<form id="scan-form">
+<form id="scan-form" class="card">
   <p>Upload an email (.eml or .txt): <input type="file" id="file" accept=".eml,.txt"></p>
   <p>or paste it here:</p>
   <textarea id="text"></textarea>
   <p><button type="submit">Scan</button> <span id="error"></span></p>
 </form>
 
-<section id="result" class="hidden">
-  <div id="verdict"></div>
+<section id="result" class="card hidden">
+  <div id="verdict"><span id="verdict-text"></span><span id="score"></span></div>
+  <div class="bar"><div id="bar"></div></div>
+  <p class="muted">0–29 Low risk · 30–59 Suspicious · 60+ Likely phishing</p>
+  <p><b>From:</b> <span id="from"></span><br><b>Subject:</b> <span id="subject"></span></p>
+  <p id="summary"></p>
   <table>
     <thead><tr><th>Points</th><th>Category</th><th>Indicator</th><th>Evidence</th></tr></thead>
     <tbody id="findings"></tbody>
   </table>
 </section>
 
+<section class="card">
 <h2>History</h2>
 <table>
   <thead><tr><th>Time</th><th>Source</th><th>Sender</th><th>Score</th><th>Verdict</th><th>Served by</th></tr></thead>
   <tbody id="history"></tbody>
 </table>
+</section>
 
 <footer id="footer"></footer>
 
@@ -50,6 +61,7 @@ function addCell(row, value) {
   const td = document.createElement("td");
   td.textContent = value ?? "";
   row.appendChild(td);
+  return td;
 }
 
 function verdictClass(verdict) {
@@ -59,9 +71,22 @@ function verdictClass(verdict) {
 }
 
 function showReport(report) {
-  const verdict = document.getElementById("verdict");
-  verdict.className = verdictClass(report.verdict);
-  verdict.textContent = `${report.verdict} (score ${report.score}/100)`;
+  document.getElementById("verdict").className = verdictClass(report.verdict);
+  document.getElementById("verdict-text").textContent = report.verdict;
+  document.getElementById("score").textContent = `${report.score}/100`;
+  const bar = document.getElementById("bar");
+  bar.className = verdictClass(report.verdict);
+  bar.style.width = report.score + "%";
+  const domain = report.from_domain ?? "unknown";
+  document.getElementById("from").textContent = report.from_name ? `${report.from_name} <${domain}>` : domain;
+  document.getElementById("subject").textContent = report.subject ?? "(no subject)";
+
+  // points per category, so you see what drove the score
+  const totals = {};
+  for (const f of report.findings) totals[f.category] = (totals[f.category] ?? 0) + f.points;
+  const parts = Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([c, p]) => `${c} ${p}`);
+  document.getElementById("summary").textContent =
+    `${report.findings.length} indicators found` + (parts.length ? ": " + parts.join(" · ") : "");
 
   const body = document.getElementById("findings");
   body.replaceChildren();
@@ -72,8 +97,10 @@ function showReport(report) {
     addCell(row, f.indicator);
     addCell(row, f.evidence.join(", "));
   }
+  if (report.findings.length === 0) addCell(body.insertRow(), "No phishing indicators found").colSpan = 4;
   document.getElementById("result").classList.remove("hidden");
-  document.getElementById("footer").textContent = "served by " + report.served_by;
+  document.getElementById("footer").textContent = "served by " + report.served_by +
+    (report.history_saved ? "" : " · not saved to history (database unavailable)");
 }
 
 async function loadHistory() {
@@ -81,18 +108,20 @@ async function loadHistory() {
   body.replaceChildren();
   const res = await fetch("/api/history");
   if (!res.ok) {
-    addCell(body.insertRow(), "History is not available right now");
+    addCell(body.insertRow(), "History is not available right now").colSpan = 6;
     return;
   }
-  for (const scan of await res.json()) {
+  const scans = await res.json();
+  for (const scan of scans) {
     const row = body.insertRow();
-    addCell(row, new Date(scan.scanned_at).toLocaleString());
+    addCell(row, new Date(scan.scanned_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }));
     addCell(row, scan.source);
     addCell(row, scan.sender_domain);
     addCell(row, scan.score);
-    addCell(row, scan.verdict);
+    addCell(row, scan.verdict).className = verdictClass(scan.verdict);
     addCell(row, scan.served_by);
   }
+  if (scans.length === 0) addCell(body.insertRow(), "No scans yet").colSpan = 6;
 }
 
 document.getElementById("scan-form").addEventListener("submit", async (event) => {
