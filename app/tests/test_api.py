@@ -38,6 +38,20 @@ def test_scan_is_saved_and_shows_in_history(client):
     assert found == [["rneridianbank.com: flagged in 1 earlier scan(s)"]]
 
 
+def test_requests_are_logged_with_their_time_except_health(client, caplog):
+    caplog.set_level("INFO", logger="phishing-detector")
+    scan_phish_01(client)
+    client.get("/health")
+    # a newline in the URL can't fake a log line like "could not save the scan"
+    client.get("/x%0Acould not save the scan")
+    lines = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("request ")
+    ]
+    assert len(lines) == 2
+    assert lines[0].startswith("request method=POST path=/api/scan status=200 ms=")
+    assert lines[1].startswith("request method=GET path=other status=404 ms=")
+
+
 def test_scan_empty_is_400_and_too_big_is_413(client, monkeypatch):
     assert client.post("/api/scan", data={"text": "   "}).status_code == 400
     monkeypatch.setattr(app_module, "MAX_BYTES", 10)

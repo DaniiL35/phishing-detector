@@ -22,6 +22,12 @@ push:
     docker build -t "$repo:$tag" app/
     docker push "$repo:$tag"
 
+# 2 minutes of scans through the load balancer, 20 at a time, then a count per status code
+load:
+    #!/usr/bin/env bash
+    url=$(terraform -chdir=infra output -raw alb_url)/api/scan
+    seq 20 | xargs -P 20 -I{} timeout 120 bash -c "while true; do curl -s -o /dev/null -w '%{http_code}\n' -F file=@app/samples/phish_01.eml $url; done" | sort | uniq -c
+
 # delete the environment (bootstrap stays)
 destroy:
     terraform -chdir=infra destroy -auto-approve

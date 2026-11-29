@@ -1,9 +1,10 @@
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from detector import analyze
@@ -22,6 +23,27 @@ SERVED_BY = os.environ.get("SERVED_BY", "local")
 
 check_config()
 app = FastAPI(title="Phishing Detector")
+
+
+@app.middleware("http")
+async def log_request(request: Request, call_next):
+    """One line per request with its time, for the dashboard's per-endpoint table."""
+    start = time.perf_counter()
+    response = await call_next(request)
+    ms = (time.perf_counter() - start) * 1000
+
+    route = request.scope.get("route")
+    path = route.path if route else "other"
+    # the ALB checks /health several times a minute, that would drown the rest
+    if path != "/health":
+        log.info(
+            "request method=%s path=%s status=%s ms=%.1f",
+            request.method,
+            path,
+            response.status_code,
+            ms,
+        )
+    return response
 
 
 @app.get("/")
