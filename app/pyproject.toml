@@ -2,7 +2,7 @@
 name = "phishing-detector"
 version = "0.1.0"
 description = "Scans an email for phishing signs and gives it a risk score"
-requires-python = ">=3.14.*"
+requires-python = "==3.14.*"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "boto3>=1.44.13",
