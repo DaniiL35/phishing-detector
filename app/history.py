@@ -22,7 +22,6 @@ scans = sa.Table(
     sa.Column("id", sa.Integer, primary_key=True),
     sa.Column("scanned_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("source", sa.String(255)),
-    sa.Column("subject", sa.Text),
     sa.Column("sender_domain", sa.String(255)),
     sa.Column("score", sa.Integer, nullable=False),
     sa.Column("verdict", sa.String(32), nullable=False),
@@ -83,7 +82,10 @@ def get_engine():
         if url.get_backend_name() == "postgresql":
             # a dead database shouldn't hang the scan
             connect_args = {"connect_timeout": 3}
-        engine = sa.create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+
+        engine = sa.create_engine(
+            url, pool_pre_ping=True, hide_parameters=True, connect_args=connect_args
+        )
         try:
             metadata.create_all(engine)
         except (ProgrammingError, IntegrityError):
@@ -98,8 +100,7 @@ def save_scan(report, source, served_by):
         conn.execute(
             scans.insert().values(
                 scanned_at=datetime.now(timezone.utc),
-                source=source,
-                subject=report["subject"],
+                source=source[:255],
                 sender_domain=registered_domain(report["from_domain"]),
                 score=report["score"],
                 verdict=report["verdict"],

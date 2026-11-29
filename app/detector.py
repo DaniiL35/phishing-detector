@@ -544,6 +544,8 @@ def main():
         cli.error("give an email file, or --history")
     elif not Path(args.file).is_file():
         cli.error(f"no such file: {args.file}")
+    elif not Path(args.file).read_bytes().strip():
+        cli.error(f"the email is empty: {args.file}")
 
     if not (args.db or args.history):
         report = analyze(parse_email(args.file))
