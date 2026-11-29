@@ -525,27 +525,27 @@ def print_history(rows):
 
 
 def main():
-    cli = argparse.ArgumentParser(description="Scan an email for phishing signs.")
+    cli = argparse.ArgumentParser()
     cli.add_argument(
         "file", nargs="?", help="an .eml file, or a text file with a pasted email"
     )
     cli.add_argument("--json", action="store_true", help="print the report as JSON")
     cli.add_argument("--history", action="store_true", help="show the last scans")
     cli.add_argument(
-        "--no-history",
+        "--db",
         action="store_true",
-        help="no database: don't check the sender's history or save this scan",
+        help="check the sender's history and save this scan",
     )
     args = cli.parse_args()
     if args.history:
-        if args.file is not None or args.no_history or args.json:
+        if args.file is not None or args.db or args.json:
             cli.error("use --history on its own")
     elif args.file is None:
         cli.error("give an email file, or --history")
     elif not Path(args.file).is_file():
         cli.error(f"no such file: {args.file}")
 
-    if args.no_history:
+    if not (args.db or args.history):
         report = analyze(parse_email(args.file))
     else:
         # history imports this file, so it can't be imported at the top
@@ -554,7 +554,7 @@ def main():
         try:
             history.check_config()
         except RuntimeError as e:
-            cli.error(f"{e} To scan without a database, use --no-history.")
+            cli.error(str(e))
         if args.history:
             try:
                 print_history(history.load_history())
@@ -571,6 +571,8 @@ def main():
         print(json.dumps(report, indent=2))
     else:
         print_report(report)
+        if not args.db:
+            print("\nHistory not checked (use --db)")
 
 
 if __name__ == "__main__":
