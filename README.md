@@ -195,7 +195,7 @@ If the site is down: dashboard → target group health reason → Session Manage
 - **Finding the slow part.** Response time p95 and p99 (the average hides the slow requests); time per endpoint from the request log lines (ALB metrics aren't split by path); CPU and requests per instance.
 - **Per instance.** 2 uvicorn workers, uploads capped at 5 MB. A `t3.micro` has a 10% CPU baseline and spends CPU credits above it. It runs in unlimited mode (the default), so it isn't throttled, but long busy periods cost extra.
 - **Database.** If it can't be reached, a scan still answers, just slower: at most two database calls, each gives up after 3 s.
-- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. In the rehearsal, about 1,000 scans in a minute through the ALB had an average response time of 25 ms.
+- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. In the rehearsal, about 4,000 scans a minute had a p95 of about 70 ms, with the busiest instance at about 30% CPU.
 - **Next steps:** an index on `scans (sender_domain, verdict)` for the History lookup, and ElastiCache to cache reports of repeated emails.
 
 ## Cost
@@ -215,30 +215,23 @@ Small instances: 2 × `t3.micro` and a `db.t4g.micro` RDS (20 GB gp3, 1-day back
 
 ## Rehearsal results
 
-A full run on 29 Nov 2026, the way the demo goes:
+Measured on 29 Nov 2026, the way the demo goes:
 
 | Step | Result |
 |---|---|
 | Pre-create RDS (`-target`, 9 resources) | 7 min 51 s |
-| `just apply` (the other 34 resources) | 5 min 04 s, both targets healthy in 2 AZs |
-| 1 minute of scans through the ALB | 1004 requests, all 200, split 51/49 between the instances |
-| New page deployed (`just push` + `just apply`) | 27 s, then a rolling refresh of 8 min 28 s with no failed health checks |
-| Failure drill: `docker stop app` on one instance | Target unhealthy after 36 s, replaced by the ASG after 1 min 21 s, 2 healthy again after 3 min 39 s. 3 of 64 scans failed, all in the first 30 s |
+| `just apply` (the rest) | 5 min 04 s, both targets healthy in 2 AZs |
+| `just load` (2 minutes, 20 in parallel) | 8,105 scans, all 200, about 4,000 a minute, split evenly between the instances. p95 about 70 ms, busiest instance about 30% CPU, no alarm |
+| Failure drill: `docker stop app` on one instance | Target unhealthy after about 22 s, replacement launched after 1 min, 2 healthy again after 3 min. The ASG's emails came at 1 and 2 min, with the cause: *"an instance was taken out of service in response to an ELB system health check failure"*. The `unhealthy` alarm fired at about 4 min and was OK at about 6 min |
+| Deploy (`just push` + `just apply`) | 27 s, then an instance refresh of 5 min 36 s: the 2 new instances started first (4 running), were healthy after about 2 min, then the old 2 were removed. Never fewer than 2 healthy, no alarm |
 | `just destroy` (43 resources) | 3 min 23 s, `just check-destroyed` empty |
 
-What the run showed:
+What it showed, and what changed because of it:
 
-- **The alarm is late.** It fired at 3 min 37 s, when the replacement was already healthy, because ALB metrics reach CloudWatch with a 1–2 minute lag. The ASG fixes the problem; the alarm tells you it happened. *Since then:* the ASG also emails each replacement as it happens.
-- **Failures before the health check notices.** Until 2 checks fail (up to 30 s), the ALB still sends some requests to the dead instance. *Since then:* checks every 10 s instead of 15 s, so up to 20 s.
-- **Deploys trigger the alarm too.** The refresh kept 50% healthy, so one instance served alone for a few minutes. *Since then:* deploys launch the new instances first (`min_healthy_percentage = 100`, `max_healthy_percentage = 200`).
-
-A second run the same day, after those changes:
-
-| Step | Result |
-|---|---|
-| `just load` (2 minutes, 20 in parallel) | 8,105 scans, all 200, about 4,000 a minute. p95 about 70 ms, busiest instance about 30% CPU, no alarm |
-| Failure drill: `docker stop app` on one instance | Target unhealthy after about 22 s (was 36 s), replacement launched after 1 min, 2 healthy again after 3 min. The ASG's emails came at 1 and 2 min, with the cause: *"an instance was taken out of service in response to an ELB system health check failure"*. The `unhealthy` alarm fired at about 4 min and was OK at about 6 min |
-| Deploy (instance refresh) | 5 min 36 s (was 8 min 28 s). The 2 new instances started first (4 running), were healthy after about 2 min, then the old 2 were removed. Never fewer than 2 healthy, no alarm |
+- **The alarm is late, the ASG's email isn't.** ALB metrics reach CloudWatch 1–2 minutes late, so the `unhealthy` alarm fires after the replacement is already healthy. The ASG fixes the problem, and its emails (launch and termination, with the cause) now say what happened before the alarm does.
+- **A few requests fail before the health check notices.** Until 2 checks fail, the ALB still sends requests to the dead instance: with checks every 15 s, 3 of 64 scans failed in the first 30 s. Checks are now every 10 s, and the instance was out after about 22 s.
+- **Deploys no longer drop to one instance.** With the refresh keeping only 50% healthy, one instance served alone for a few minutes and the alarm fired. New instances now start first (`min_healthy_percentage = 100`, `max_healthy_percentage = 200`): 2 healthy the whole time, no alarm, and faster (5 min 36 s instead of 8 min 28 s).
+- **There's headroom.** 4,000 scans a minute kept p95 at about 70 ms and the busiest instance at about 30% CPU. The `cpu-high` alarm (80%) says when that runs out.
 
 ## Screenshots
 
