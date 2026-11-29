@@ -26,7 +26,7 @@ push:
 destroy:
     terraform -chdir=infra destroy -auto-approve
 
-# delete the state bucket and ECR too,
+# delete the bootstrap too: state bucket, ECR, SNS topic (runs destroy first)
 destroy-bootstrap: destroy
     terraform -chdir=infra/bootstrap destroy -auto-approve
 

@@ -71,11 +71,12 @@ function verdictClass(verdict) {
 }
 
 function showReport(report) {
-  document.getElementById("verdict").className = verdictClass(report.verdict);
+  const cls = verdictClass(report.verdict);
+  document.getElementById("verdict").className = cls;
   document.getElementById("verdict-text").textContent = report.verdict;
   document.getElementById("score").textContent = `${report.score}/100`;
   const bar = document.getElementById("bar");
-  bar.className = verdictClass(report.verdict);
+  bar.className = cls;
   bar.style.width = report.score + "%";
   const domain = report.from_domain ?? "unknown";
   document.getElementById("from").textContent = report.from_name ? `${report.from_name} <${domain}>` : domain;

@@ -380,7 +380,10 @@ def check_wording(email):
     text = " ".join(" ".join(p for p in parts if p).lower().split())
     findings = []
     for indicator, points, phrases in WORDING_RULES:
-        found = [p for p in phrases if re.search(rf"\b{re.escape(p)}\b", text)]
+        # "in" first: a plain search is much faster than a regex over a big email
+        found = [
+            p for p in phrases if p in text and re.search(rf"\b{re.escape(p)}\b", text)
+        ]
         if found:
             findings.append(finding("Wording", indicator, points, found))
     return findings

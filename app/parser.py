@@ -45,18 +45,10 @@ def get_body_text(msg, kind):
 
 def get_attachments(msg):
     """List of attachments, one small dict per file."""
-    attachments = []
-    for att in msg.iter_attachments():
-        # None for multipart parts
-        data = att.get_payload(decode=True) or b""
-        attachments.append(
-            {
-                "filename": att.get_filename(),
-                "content_type": att.get_content_type(),
-                "size": len(data),
-            }
-        )
-    return attachments
+    return [
+        {"filename": att.get_filename(), "content_type": att.get_content_type()}
+        for att in msg.iter_attachments()
+    ]
 
 
 def looks_like_email(msg):

@@ -40,7 +40,7 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
     # an empty file field has no filename, then use the pasted text
     if file is not None and file.filename:
         data = file.file.read(MAX_BYTES + 1)
-        source = file.filename or "upload"
+        source = file.filename
     elif text is not None:
         data = text.encode("utf-8")
         source = "pasted"

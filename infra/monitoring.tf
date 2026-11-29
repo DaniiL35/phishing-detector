@@ -13,7 +13,8 @@ locals {
   tg  = aws_lb_target_group.app.arn_suffix
   asg = aws_autoscaling_group.app.name
 
-  parse_scan = "SOURCE '${aws_cloudwatch_log_group.app.name}' | parse @message \"verdict=* score=* served_by=* (*)\" as verdict, score, instance, az | filter ispresent(verdict)"
+  logs       = "SOURCE '${aws_cloudwatch_log_group.app.name}'"
+  parse_scan = "${local.logs} | parse @message \"verdict=* score=* served_by=* (*)\" as verdict, score, instance, az | filter ispresent(verdict)"
 }
 
 resource "aws_cloudwatch_dashboard" "main" {
@@ -143,7 +144,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "Errors and warnings"
           region = "eu-north-1"
           view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.app.name}' | fields @timestamp, @logStream, @message | filter @message like /(?i)error|warning|exception|traceback/ | sort @timestamp desc | limit 20"
+          query  = "${local.logs} | fields @timestamp, @logStream, @message | filter @message like /(?i)error|warning|exception|traceback/ | sort @timestamp desc | limit 20"
         }
       },
       # latest app logs without the /health checks
@@ -155,7 +156,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "App logs"
           region = "eu-north-1"
           view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.app.name}' | fields @timestamp, @logStream, @message | filter @message not like \"GET /health\" | sort @timestamp desc | limit 20"
+          query  = "${local.logs} | fields @timestamp, @logStream, @message | filter @message not like \"GET /health\" | sort @timestamp desc | limit 20"
         }
       },
     ]
