@@ -125,6 +125,12 @@ async function loadHistory() {
   if (scans.length === 0) addCell(body.insertRow(), "No scans yet").colSpan = 6;
 }
 
+// one input at a time, so what you see is what gets scanned
+const fileInput = document.getElementById("file");
+const textInput = document.getElementById("text");
+fileInput.addEventListener("change", () => { if (fileInput.files.length) textInput.value = ""; });
+textInput.addEventListener("input", () => { fileInput.value = ""; });
+
 document.getElementById("scan-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const error = document.getElementById("error");
