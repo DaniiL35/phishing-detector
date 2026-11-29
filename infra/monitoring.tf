@@ -27,12 +27,12 @@ locals {
     warning = {
       name        = "${local.name}-unhealthy-warning"
       threshold   = 100
-      description = "[ORANGE / WARNING] Fewer than 100% of desired instances are healthy  for 2 minutes. The Auto Scaling group replaces the failed one in about 4 minutes (its email says which one and why). If it stays in ALARM, check the target group health reason and docker logs (Session Manager)."
+      description = "[ORANGE / WARNING] Fewer than 100% of desired instances are healthy for 2 minutes. The Auto Scaling group replaces the failed one in about 4 minutes (its email says which one and why). If it stays in ALARM, check the target group health reason and docker logs (Session Manager)."
     }
     critical = {
       name        = "${local.name}-unhealthy-critical"
       threshold   = 50
-      description = "[RED / CRITICAL] Fewer than 50% of desired instances are healthy  for 2 minutes. Check the target group health reason, Auto Scaling emails and docker logs (Session Manager)."
+      description = "[RED / CRITICAL] Fewer than 50% of desired instances are healthy for 2 minutes. Check the target group health reason, Auto Scaling emails and docker logs (Session Manager)."
     }
   }
 }

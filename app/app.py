@@ -22,7 +22,8 @@ from parser import parse_email_bytes
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("phishing-detector")
 
-MAX_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "5")) * 1024 * 1024
+MAX_MB = int(os.environ.get("MAX_UPLOAD_MB", "5"))
+MAX_BYTES = MAX_MB * 1024 * 1024
 PAGE = Path(__file__).parent / "static" / "index.html"
 
 
@@ -78,9 +79,7 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
         raise HTTPException(400, "Upload a file or paste the email text")
 
     if len(data) > MAX_BYTES:
-        raise HTTPException(
-            413, f"The email is bigger than {MAX_BYTES // (1024 * 1024)} MB"
-        )
+        raise HTTPException(413, f"The email is bigger than {MAX_MB} MB")
     if not data.strip():
         raise HTTPException(400, "The email is empty")
 

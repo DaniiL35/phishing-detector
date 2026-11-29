@@ -116,7 +116,7 @@ uv run uvicorn app:app --reload              # http://localhost:8000
 
 ## Design
 
-- `parser.py` reads an `.eml` or pasted text into plain facts: sender, Reply-To, Return-Path, auth results, bodies, attachment names and types.
+- `parser.py` reads an `.eml` or pasted text into plain facts: sender, Reply-To, Return-Path, auth results, bodies (the HTML one as its links and visible text), attachment names and types.
 - `detector.py` turns the facts into findings, a score and a verdict. It's also the CLI.
 - `history.py` saves and reads scans (SQLite locally, PostgreSQL on AWS), and caches reports (Valkey on ElastiCache).
 - `app.py` is the API and serves `static/index.html`. It has no detection logic of its own.
@@ -193,7 +193,7 @@ All in CloudWatch, built by Terraform in `infra/monitoring.tf`. The dashboard (`
 
 Why the alarms look like this:
 
-- **The worst instance, not the average.** CPU and memory alarm on the busiest instance, so one stuck instance isn't hidden by an idle one.
+- **The worst instance, not the average.** CPU, memory and disk alarm on the busiest instance, so one stuck instance isn't hidden by an idle one.
 - **A rate, not a count.** 5 errors is a lot at 10 requests a minute and nothing at 1,000. It counts the load balancer's own 502/503/504 too (no healthy instance, app crashed mid-request), not only the app's 5XX.
 - **p95, not the average.** An average of 25 ms can hide 1 in 20 users waiting seconds.
 - **The DB outage the ALB can't see.** A scan still returns 200 when RDS is down (`history_saved: false`), so a log metric filter counts the app's `could not save the scan` / `could not read the history` lines. That needs traffic, so RDS also emails its own outages, even when nobody uses the site.
@@ -249,7 +249,7 @@ What it showed, and what changed because of it:
 - **A few requests fail before the health check notices.** Until 2 checks fail, the ALB still sends requests to the dead instance: with checks every 15 s, 3 of 64 scans failed in the first 30 s. Checks are now every 10 s, and the instance was out after about 22 s.
 - **Deploys no longer drop to one instance.** With the refresh keeping only 50% healthy, one instance served alone for a few minutes and the alarm fired. New instances now start first (`min_healthy_percentage = 100`, `max_healthy_percentage = 200`): 2 healthy the whole time, no alarm, and faster (5 min 36 s instead of 8 min 28 s).
 - **The cache halves the response time.** Under the same load, p95 went from about 70 ms to about 30 ms and the busiest instance from about 30% to about 12% CPU. Both instances share it: the first scan missed on one instance, the next one hit on the other.
-- **There's headroom.** 4,000 scans a minute kept p95 at about 70 ms and the busiest instance at about 30% CPU. The `cpu-high` alarm (80%) says when that runs out.
+- **There's headroom.** Even before the cache, 4,000 scans a minute kept p95 at about 70 ms and the busiest instance at about 30% CPU. The `cpu-high` alarm (80%) says when that runs out.
 
 ## Screenshots
 

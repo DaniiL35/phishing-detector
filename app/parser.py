@@ -2,6 +2,8 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
 
+from bs4 import BeautifulSoup
+
 REAL_HEADERS = ["From", "To", "Subject", "Date", "Received", "Message-ID"]
 
 
@@ -43,6 +45,20 @@ def get_body_text(msg, kind):
         return raw.decode("utf-8", errors="replace")
 
 
+def get_html(msg):
+    """<a> links (href and text) and visible text of the html body, or ([], None)."""
+    html = get_body_text(msg, "html")
+    if html is None:
+        return [], None
+    # parsed once here, the links and the wording checks both need it
+    soup = BeautifulSoup(html, "html.parser")
+    links = [
+        {"href": a["href"], "text": a.get_text(strip=True)}
+        for a in soup.find_all("a", href=True)
+    ]
+    return links, soup.get_text(" ")
+
+
 def get_attachments(msg):
     """List of attachments, one small dict per file."""
     return [
@@ -66,7 +82,8 @@ def pasted_text(data):
         "subject": None,
         "auth_results": None,
         "text_body": data.decode("utf-8", errors="replace"),
-        "html_body": None,
+        "html_links": [],
+        "html_text": None,
         "attachments": [],
     }
 
@@ -81,6 +98,7 @@ def parse_email_bytes(data):
     sender = get_address(msg["From"])
     subject = msg["Subject"]
     auth = msg["Authentication-Results"]
+    html_links, html_text = get_html(msg)
 
     return {
         "from_name": sender.display_name if sender is not None else None,
@@ -91,7 +109,8 @@ def parse_email_bytes(data):
         "subject": str(subject) if subject is not None else None,
         "auth_results": " ".join(auth.split()) if auth else None,
         "text_body": get_body_text(msg, "plain"),
-        "html_body": get_body_text(msg, "html"),
+        "html_links": html_links,
+        "html_text": html_text,
         "attachments": get_attachments(msg),
     }
 

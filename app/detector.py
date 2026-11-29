@@ -9,7 +9,6 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import tldextract
-from bs4 import BeautifulSoup
 
 from parser import parse_email_bytes
 
@@ -63,6 +62,21 @@ AUTH_RULES = [
     ("dkim", "fail", 15, "Email signature is invalid (DKIM fail)"),
     ("dkim", "none", 5, "Email isn't signed (no DKIM)"),
     ("dmarc", "fail", 20, "Sender's domain couldn't be verified (DMARC fail)"),
+]
+# (email field, header, indicator, points), each compared with the From domain
+SENDER_RULES = [
+    (
+        "reply_to_domain",
+        "Reply-To",
+        "Replies go to a different domain than the sender",
+        20,
+    ),
+    (
+        "return_path_domain",
+        "Return-Path",
+        "Return-Path on a different registered domain than From",
+        10,
+    ),
 ]
 # (indicator, points, phrases), one finding per line that matches
 WORDING_RULES = [
@@ -196,20 +210,6 @@ def extract_urls(text):
     return clean_urls
 
 
-def extract_html_links(html):
-    """href and visible text of every <a> tag."""
-    if html is None:
-        return []
-
-    soup = BeautifulSoup(html, "html.parser")
-    links = []
-
-    for a in soup.find_all("a", href=True):
-        links.append({"href": a["href"], "text": a.get_text(strip=True)})
-
-    return links
-
-
 def get_host(text):
     """Hostname from a URL or from text that looks like a domain, or None."""
     if text is None:
@@ -256,21 +256,11 @@ def check_url(url):
 
 def check_link_text(link):
     """Finding if the visible text shows one host but the link goes to another."""
-    findings = []
-    text_host = get_host(link["text"])
-    href_host = get_host(link["href"])
-
-    if different_owners(text_host, href_host):
-        evidence = f"text: {link['text']}, href: {link['href']}"
-        findings.append(
-            finding(
-                "Links",
-                "Link text shows one host but the link goes to another",
-                30,
-                [evidence],
-            )
-        )
-    return findings
+    if not different_owners(get_host(link["text"]), get_host(link["href"])):
+        return []
+    evidence = f"text: {link['text']}, href: {link['href']}"
+    indicator = "Link text shows one host but the link goes to another"
+    return [finding("Links", indicator, 30, [evidence])]
 
 
 def check_links(email):
@@ -279,7 +269,7 @@ def check_links(email):
 
     # set so the same link isn't checked twice
     urls = set(extract_urls(email["text_body"]))
-    links = extract_html_links(email["html_body"])
+    links = email["html_links"]
 
     for link in links:
         urls.add(link["href"])
@@ -298,31 +288,10 @@ def check_links(email):
 def check_sender(email):
     """Sender spoofing findings for a parsed email."""
     findings = []
-
-    if different_owners(email["from_domain"], email["reply_to_domain"]):
-        evidence = f"From: {email['from_domain']}, Reply-To: {email['reply_to_domain']}"
-        findings.append(
-            finding(
-                "Sender",
-                "Replies go to a different domain than the sender",
-                20,
-                [evidence],
-            )
-        )
-
-    if different_owners(email["from_domain"], email["return_path_domain"]):
-        evidence = (
-            f"From: {email['from_domain']}, Return-Path: {email['return_path_domain']}"
-        )
-        findings.append(
-            finding(
-                "Sender",
-                "Return-Path on a different registered domain than From",
-                10,
-                [evidence],
-            )
-        )
-
+    for field, header, indicator, points in SENDER_RULES:
+        if different_owners(email["from_domain"], email[field]):
+            evidence = f"From: {email['from_domain']}, {header}: {email[field]}"
+            findings.append(finding("Sender", indicator, points, [evidence]))
     return findings
 
 
@@ -373,9 +342,7 @@ def check_auth(email):
 
 def check_wording(email):
     """One finding per wording rule, with the phrases that matched."""
-    parts = [email["subject"], email["text_body"]]
-    if email["html_body"] is not None:
-        parts.append(BeautifulSoup(email["html_body"], "html.parser").get_text(" "))
+    parts = [email["subject"], email["text_body"], email["html_text"]]
     # lowercase and single spaces, so "verify your\nidentity" still matches
     text = " ".join(" ".join(p for p in parts if p).lower().split())
     findings = []
@@ -491,13 +458,12 @@ def finish_report(content, history=None):
         findings += check_history(content, history)
     findings.sort(key=lambda f: (-f["points"], f["category"], f["indicator"]))
     score = min(sum(f["points"] for f in findings), 100)
+    # findings after **content, so it replaces the list without History
     return {
         "score": score,
         "verdict": verdict_for(score),
+        **content,
         "findings": findings,
-        "subject": content["subject"],
-        "from_name": content["from_name"],
-        "from_domain": content["from_domain"],
     }
 
 
