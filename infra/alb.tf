@@ -13,10 +13,10 @@ resource "aws_lb_target_group" "app" {
   # default is 300s, too slow for deploys
   deregistration_delay = 30
 
-  # /health doesn't use the db, so a db problem doesn't take both instances down
+  # /health doesn't use the db, so a db problem doesn't take both instances down.
   health_check {
     path                = "/health"
-    interval            = 15
+    interval            = 10
     healthy_threshold   = 2
     unhealthy_threshold = 2
   }

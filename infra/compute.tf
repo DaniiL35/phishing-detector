@@ -63,6 +63,11 @@ resource "aws_launch_template" "app" {
 
   vpc_security_group_ids = [aws_security_group.app.id]
 
+  # EC2 metrics every minute instead of every 5, so the CPU alarm reacts sooner
+  monitoring {
+    enabled = true
+  }
+
   # imdsv2 only, hop limit 2 so the container can reach it
   metadata_options {
     http_tokens                 = "required"
@@ -105,8 +110,10 @@ resource "aws_autoscaling_group" "app" {
     aws_iam_role_policy.db_secret,
   ]
 
+  # always 2 instances; max 4 is only room for a deploy to start the new pair before stopping the old one
+  desired_capacity    = local.instances
   min_size            = local.instances
-  max_size            = local.instances
+  max_size            = local.instances * 2
   vpc_zone_identifier = module.vpc.private_subnets
   target_group_arns   = [aws_lb_target_group.app.arn]
 
@@ -123,11 +130,14 @@ resource "aws_autoscaling_group" "app" {
     version = aws_launch_template.app.latest_version
   }
 
+  # a deploy launches the new instances first and removes the old ones once the new are healthy,
+  # so capacity never drops (at 50% one instance served alone and the unhealthy alarm fired)
   instance_refresh {
     strategy = "Rolling"
 
     preferences {
-      min_healthy_percentage = 50
+      min_healthy_percentage = 100
+      max_healthy_percentage = 200
     }
   }
 }
