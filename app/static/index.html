@@ -137,8 +137,8 @@ document.getElementById("scan-form").addEventListener("submit", async (event) =>
   error.textContent = "";
 
   const form = new FormData();
-  const file = document.getElementById("file").files[0];
-  const text = document.getElementById("text").value;
+  const file = fileInput.files[0];
+  const text = textInput.value;
   if (file) form.append("file", file);
   else if (text.trim()) form.append("text", text);
   else { error.textContent = "Pick a file or paste an email first"; return; }
