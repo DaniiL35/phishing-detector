@@ -142,13 +142,14 @@ From the repo root (needs the AWS CLI in `eu-north-1`, Terraform ≥ 1.16, Docke
 just bootstrap           # once: state bucket, ECR, SNS email (confirm it)
 terraform -chdir=infra apply -target=aws_db_instance.main   # optional: start RDS early, it takes the longest
 just push                # build the image, tagged with the last commit that changed app/
-just apply               # the rest; ends when both instances are healthy, prints alb_url and dashboard_url
+just apply               # the rest; ends when both instances are healthy, prints alb_url, dashboard_url and logs_url
+just load                # optional: 2 minutes of scans through the ALB, to watch the dashboard react
 just destroy             # delete the environment, the bootstrap stays
 just check-destroyed     # prints nothing if the state is empty and no EC2 instance, NAT gateway, load balancer or RDS is left
 just destroy-bootstrap   # optional: also delete the state bucket, ECR and the SNS topic (runs destroy first)
 ```
 
-A new version is commit → `just push` → `just apply`: the newest image is deployed and an instance refresh replaces the instances one at a time.
+A new version is commit → `just push` → `just apply`: the newest image is deployed and an instance refresh starts 2 new instances and removes the old 2 once the new ones are healthy, so capacity never drops. That's the only time 4 run (the ASG's max); otherwise it's always 2.
 
 ## AWS decisions
 
@@ -157,29 +158,45 @@ Where AWS has a managed feature, it's used instead of building one: ALB health c
 | Aspect | What's built | Production next step |
 |---|---|---|
 | **Availability** | ALB over 3 AZs, 2 instances in different AZs, stateless app, `/health` doesn't touch the DB | One NAT per AZ, Multi-AZ RDS |
-| **Reliability** | ASG with ELB health checks replaces failed instances; scans still work if the DB is down (`history_saved: false`); rolling deploys; state in S3 (versioned, locked) | Launch new instances before removing old ones in deploys; longer backups; applies from CI |
+| **Reliability** | ASG with ELB health checks replaces failed instances; scans still work if the DB is down (`history_saved: false`); rolling deploys that launch the new instances first; state in S3 (versioned, locked) | Longer backups; applies from CI |
 | **Permissions** | Instance role: SSM, CloudWatch agent, ECR read, and reading only the one DB secret. Terraform user (made by hand in the account, not in Terraform): CLI only, IAM limited to `phishing-detector-*` roles | Permissions boundary, short-lived credentials, a separate DB user |
 | **Security** | Instances and RDS in private subnets with no public IPs; each security group only accepts the layer in front; no SSH (Session Manager); IMDSv2; encrypted disks and DB; DB password made by RDS and kept in Secrets Manager; TLS to RDS; non-root container; 5 MB upload limit; no secrets in Git (`*.tfvars`, Terraform state and `.env` are git-ignored, only `terraform.tfvars.example` is committed) | HTTPS with a domain + ACM, WAF |
 
-A missing DB setting stops the app at startup, so a broken deploy never gets healthy and the old instances keep serving. A DB outage only degrades: scans keep working and the page says they weren't saved, the history returns 500, and the 5XX alarm fires once 5 requests fail within 5 minutes.
+A missing DB setting stops the app at startup, so a broken deploy never gets healthy and the old instances keep serving. A DB outage only degrades: scans keep working and the page says they weren't saved, the history returns 500, and the `db-errors` alarm fires within 5 minutes.
 
 ## Monitoring
 
-| Question | Where |
-|---|---|
-| Are the instances healthy? | Dashboard: `HealthyHostCount`, `UnHealthyHostCount`, EC2 status checks |
-| CPU and system resources? | Dashboard: CPU per instance; memory and disk from the CloudWatch agent |
-| Requests to the load balancer? | Dashboard: `RequestCount`, response time |
-| Succeeding or failing? | Dashboard: 2XX / 4XX / 5XX pie |
-| App logs? | CloudWatch Logs `/phishing-detector/app`, one stream per instance |
+All in CloudWatch, built by Terraform in `infra/monitoring.tf`. The dashboard (`dashboard_url`) starts with every alarm's state, then answers each question:
 
-Logs are kept 7 days. The dashboard also reads them with Logs Insights: scans by verdict, scans per instance (the ALB splitting the work), errors and warnings, and the latest logs without the `/health` checks.
+| Question | Dashboard | Alarm (emails when it fires and when it's OK again) |
+|---|---|---|
+| Are the instances healthy? | Healthy / unhealthy targets, EC2 status checks | `unhealthy`: fewer than 2 healthy for 2 min |
+| CPU and system resources? | CPU % per instance; memory and disk % (CloudWatch agent) | `cpu-high`: an instance over 80% for 5 min. `memory-high`: over 85% for 5 min |
+| Requests to the load balancer? | Requests per minute, total and per instance | |
+| Succeeding or failing? | 2XX / 4XX / 5XX share, 5XX % in the time range | `5xx-rate`: over 5% of requests in 2 of 3 min. `db-errors`: the app couldn't reach the database |
+| Is it fast? | Response time p50 / p95 / p99, and per endpoint | `latency-p95`: over 1 s in 3 of 5 min |
+| App logs? | Errors and warnings, latest logs, scans by verdict and per instance | |
 
-Alarms email through SNS: fewer than 2 healthy targets for 2 minutes, and 5 or more app 5XX in 5 minutes. If the site is down: dashboard → target group health reason → Session Manager → `sudo docker logs app` and `/var/log/cloud-init-output.log`.
+Why the alarms look like this:
+
+- **The worst instance, not the average.** CPU and memory alarm on the busiest instance, so one stuck instance isn't hidden by an idle one.
+- **A rate, not a count.** 5 errors is a lot at 10 requests a minute and nothing at 1,000. It counts the load balancer's own 502/503/504 too (no healthy instance, app crashed mid-request), not only the app's 5XX.
+- **p95, not the average.** An average of 25 ms can hide 1 in 20 users waiting seconds.
+- **The DB outage the ALB can't see.** A scan still returns 200 when RDS is down (`history_saved: false`), so a log metric filter counts the app's `could not save the scan` / `could not read the history` lines.
+- **Alarms are 1–2 minutes late** (ALB metrics arrive late), so the Auto Scaling group also emails each launch and termination as it happens, with the reason (e.g. failed ELB health check). In the failure drill they arrived 1–2 minutes before the alarm (see [screenshots](#screenshots)).
+
+**Logs:** CloudWatch Logs `/phishing-detector/app` (`logs_url`), one stream per instance, kept 7 days. One line per request (`request method=POST path=/api/scan status=200 ms=12.3`; unknown paths are logged as `other` and `/health` is left out) and per scan (`scan verdict=... score=...`, never the email itself). The dashboard reads them with Logs Insights.
+
+If the site is down: dashboard → target group health reason → Session Manager → `sudo docker logs app` and `/var/log/cloud-init-output.log`.
 
 ## Performance
 
-The app is stateless, so it scales out by adding instances behind the ALB. Each instance runs 2 uvicorn workers. Uploads are capped at 5 MB. If the database can't be reached, a scan still answers, just slower: it makes at most two database calls, and each gives up after 3 s. In the rehearsal, about 1,000 scans in a minute through the ALB had an average response time of 25 ms (see the dashboard screenshot). Next steps: an index on `scans (sender_domain, verdict)` for the History lookup, and ElastiCache to cache reports of repeated emails.
+- **Scaling.** The assignment asks for two instances, so the group stays at 2. The app is stateless, so scaling out would be one target tracking policy on CPU. The `cpu-high` alarm and the CPU-per-instance widget show when it's needed. EC2 metrics are every minute (detailed monitoring), so the alarm reacts quickly.
+- **Finding the slow part.** Response time p95 and p99 (the average hides the slow requests); time per endpoint from the request log lines (ALB metrics aren't split by path); CPU and requests per instance.
+- **Per instance.** 2 uvicorn workers, uploads capped at 5 MB. A `t3.micro` has a 10% CPU baseline and spends CPU credits above it. It runs in unlimited mode (the default), so it isn't throttled, but long busy periods cost extra.
+- **Database.** If it can't be reached, a scan still answers, just slower: at most two database calls, each gives up after 3 s.
+- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. In the rehearsal, about 1,000 scans in a minute through the ALB had an average response time of 25 ms.
+- **Next steps:** an index on `scans (sender_domain, verdict)` for the History lookup, and ElastiCache to cache reports of repeated emails.
 
 ## Cost
 
@@ -211,9 +228,17 @@ A full run on 29 Nov 2026, the way the demo goes:
 
 What the run showed:
 
-- **The alarm is late.** It fired at 3 min 37 s, when the replacement was already healthy, because ALB metrics reach CloudWatch with a 1–2 minute lag. The ASG fixes the problem; the alarm tells you it happened.
-- **Failures before the health check notices.** Until 2 checks fail (up to 30 s), the ALB still sends some requests to the dead instance. Shorter intervals would shrink that window.
-- **Deploys trigger the alarm too.** The refresh keeps 50% healthy, so one instance serves alone for a few minutes. Launching the new instance first (`min_healthy_percentage = 100`, `max_healthy_percentage = 200`) would avoid it.
+- **The alarm is late.** It fired at 3 min 37 s, when the replacement was already healthy, because ALB metrics reach CloudWatch with a 1–2 minute lag. The ASG fixes the problem; the alarm tells you it happened. *Since then:* the ASG also emails each replacement as it happens.
+- **Failures before the health check notices.** Until 2 checks fail (up to 30 s), the ALB still sends some requests to the dead instance. *Since then:* checks every 10 s instead of 15 s, so up to 20 s.
+- **Deploys trigger the alarm too.** The refresh kept 50% healthy, so one instance served alone for a few minutes. *Since then:* deploys launch the new instances first (`min_healthy_percentage = 100`, `max_healthy_percentage = 200`).
+
+A second run the same day, after those changes:
+
+| Step | Result |
+|---|---|
+| `just load` (2 minutes, 20 in parallel) | 8,105 scans, all 200, about 4,000 a minute. p95 about 70 ms, busiest instance about 30% CPU, no alarm |
+| Failure drill: `docker stop app` on one instance | Target unhealthy after about 22 s (was 36 s), replacement launched after 1 min, 2 healthy again after 3 min. The ASG's emails came at 1 and 2 min, with the cause: *"an instance was taken out of service in response to an ELB system health check failure"*. The `unhealthy` alarm fired at about 4 min and was OK at about 6 min |
+| Deploy (instance refresh) | 5 min 36 s (was 8 min 28 s). The 2 new instances started first (4 running), were healthy after about 2 min, then the old 2 were removed. Never fewer than 2 healthy, no alarm |
 
 ## Screenshots
 
@@ -233,13 +258,19 @@ Click an image to see it full size.
   <tr>
     <td align="center" valign="top">
       <a href="docs/screenshots/03-dashboard.png"><img src="docs/screenshots/03-dashboard.png" alt="CloudWatch dashboard" width="520"></a><br>
-      <sub>Dashboard answering the five monitoring questions</sub>
+      <sub>The dashboard after <code>just load</code> (8.1K scans, 0% 5XX, p95 67 ms) and the failure drill (the dip in healthy instances)</sub>
     </td>
   </tr>
   <tr>
     <td align="center" valign="top">
-      <a href="docs/screenshots/04-alarm.png"><img src="docs/screenshots/04-alarm.png" alt="Unhealthy alarm in ALARM" width="520"></a><br>
-      <sub>The unhealthy alarm firing when one instance went down</sub>
+      <a href="docs/screenshots/04-alarm.png"><img src="docs/screenshots/04-alarm.png" alt="Unhealthy alarm history" width="520"></a><br>
+      <sub>The unhealthy alarm in the failure drill: 1 healthy instance for 3 minutes, then ALARM (red) and back to OK. The red at the start is <code>just apply</code>, before the instances were healthy</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <a href="docs/screenshots/05-alert-emails.png"><img src="docs/screenshots/05-alert-emails.png" alt="Alert emails from the failure drill" width="860"></a><br>
+      <sub>Alert emails from the failure drill, newest first: the Auto Scaling termination email (18:21) arrives before the alarm (18:23), which goes back to OK</sub>
     </td>
   </tr>
 </table>
