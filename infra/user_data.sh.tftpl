@@ -37,4 +37,5 @@ docker run -d --name app --restart always -p ${app_port}:8000 \
   -e DB_HOST=${db_host} \
   -e DB_NAME=${db_name} \
   -e DB_SECRET_ARN=${db_secret_arn} \
+  -e CACHE_URL=rediss://${cache_host}:6379 \
   ${image}

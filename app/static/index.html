@@ -101,6 +101,7 @@ function showReport(report) {
   if (report.findings.length === 0) addCell(body.insertRow(), "No phishing indicators found").colSpan = 4;
   document.getElementById("result").classList.remove("hidden");
   document.getElementById("footer").textContent = "served by " + report.served_by +
+    (report.cached ? " · from cache" : "") +
     (report.history_saved ? "" : " · not saved to history (database unavailable)");
 }
 

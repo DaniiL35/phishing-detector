@@ -43,3 +43,4 @@ check-destroyed:
     @aws ec2 describe-nat-gateways --filter Name=state,Values=available --query "NatGateways[].NatGatewayId" --output text
     @aws elbv2 describe-load-balancers --query "LoadBalancers[].LoadBalancerName" --output text
     @aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
+    @aws elasticache describe-replication-groups --query "ReplicationGroups[].ReplicationGroupId" --output text

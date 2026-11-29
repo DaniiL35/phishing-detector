@@ -1,6 +1,6 @@
 # Phishing Detector
 
-Scans an email for phishing signs, gives it a score from 0 to 100 and a verdict (Low risk, Suspicious, Likely phishing), and lists every indicator it found with the evidence. It has a CLI and a small web app. On AWS it runs on two EC2 instances behind an Application Load Balancer, with the scan history in RDS PostgreSQL, built with Terraform and monitored with CloudWatch.
+Scans an email for phishing signs, gives it a score from 0 to 100 and a verdict (Low risk, Suspicious, Likely phishing), and lists every indicator it found with the evidence. It has a CLI and a small web app. On AWS it runs on two EC2 instances behind an Application Load Balancer, with the scan history in RDS PostgreSQL and reports of repeated emails cached in ElastiCache, built with Terraform and monitored with CloudWatch.
 
 ```
 Verdict: LIKELY PHISHING  (score 100/100)
@@ -94,6 +94,8 @@ Run it locally from `app/`:
 
 ```bash
 export DATABASE_URL=sqlite:///history.db     # the scan history, the app won't start without a database
+docker run -d --name valkey -p 6379:6379 valkey/valkey:9   # optional: the cache
+export CACHE_URL=redis://localhost:6379      # optional: without it there's no cache
 uv run uvicorn app:app --reload              # http://localhost:8000
 ```
 
@@ -101,13 +103,14 @@ uv run uvicorn app:app --reload              # http://localhost:8000
 |---|---|
 | `GET /` | The page |
 | `GET /health` | `{"status": "ok"}` for the ALB health check. Doesn't touch the database |
-| `POST /api/scan` | Form field `file` or `text`. Returns the report as JSON, with `served_by` and `history_saved`. 400 if empty, 413 if over the upload limit |
+| `POST /api/scan` | Form field `file` or `text`. Returns the report as JSON, with `served_by`, `cached` and `history_saved`. 400 if empty, 413 if over the upload limit |
 | `GET /api/history?limit=20` | The last scans, newest first. `limit` is clamped to 1–100 |
 
 | Environment variable | Used for |
 |---|---|
 | `DATABASE_URL` | Locally: `sqlite:///history.db`. A Postgres URL (`postgresql+psycopg://...`) works too |
 | `DB_SECRET_ARN`, `DB_HOST`, `DB_NAME`, `AWS_REGION` | On AWS, instead of `DATABASE_URL`: the password is read from Secrets Manager. Set by the EC2 user data |
+| `CACHE_URL` | The cache. On AWS `rediss://<ElastiCache endpoint>:6379` (TLS), set by the EC2 user data. Not set: no cache |
 | `SERVED_BY` | Shown as `Served by`. On AWS the instance ID and AZ, default `local` |
 | `MAX_UPLOAD_MB` | The upload limit, default 5 |
 
@@ -115,10 +118,17 @@ uv run uvicorn app:app --reload              # http://localhost:8000
 
 - `parser.py` reads an `.eml` or pasted text into plain facts: sender, Reply-To, Return-Path, auth results, bodies, attachment names and types.
 - `detector.py` turns the facts into findings, a score and a verdict. It's also the CLI.
-- `history.py` saves and reads scans (SQLite locally, PostgreSQL on AWS).
+- `history.py` saves and reads scans (SQLite locally, PostgreSQL on AWS), and caches reports (Valkey on ElastiCache).
 - `app.py` is the API and serves `static/index.html`. It has no detection logic of its own.
 
-The CLI and the web app call the same `analyze(email, history=...)`. The history lookup is passed in as a function (`count_flagged`), so the detection code never touches the database or AWS, and the tests run without either. Run the tests from `app/` with `uv run pytest`.
+The CLI and the web app call the same checks. The history lookup is passed in as a function (`count_flagged`), so the detection code never touches the database or AWS, and the tests run without either. Run the tests from `app/` with `uv run pytest`.
+
+The report is built in two steps, so the web app can cache the first one:
+
+- `content_report(email)` runs every check except History. It only reads the email, so the same email always gets the same result. The web app caches this for an hour.
+- `finish_report(content, history)` adds History (from the database), the score and the verdict. It runs on every scan, because History changes with every scan.
+
+`analyze()` (the CLI) runs both. The cache key is a SHA-256 of the email bytes, plus a hash of `detector.py` and `parser.py`, so a deploy that changes the rules never serves old reports. The cache holds the report (subject, sender, evidence), not the email. If the cache is down, the scan goes on after a 0.2 s timeout, with no retries, and `cached` is `false`.
 
 A file counts as an email if it has at least one of `From`, `To`, `Subject`, `Date`, `Received` or `Message-ID`. Otherwise all of it is treated as pasted body text, so a first line like `Note: …` isn't read as a header.
 
@@ -140,27 +150,29 @@ From the repo root (needs the AWS CLI in `eu-north-1`, Terraform ≥ 1.16, Docke
 
 ```bash
 just bootstrap           # once: state bucket, ECR, SNS email (confirm it)
-terraform -chdir=infra apply -target=aws_db_instance.main   # optional: start RDS early, it takes the longest
+terraform -chdir=infra apply -target=aws_db_instance.main -target=aws_elasticache_replication_group.main   # optional: start RDS and the cache early, they take the longest
 just push                # build the image, tagged with the last commit that changed app/
 just apply               # the rest; ends when both instances are healthy, prints alb_url, dashboard_url and logs_url
 just load                # optional: 2 minutes of scans through the ALB, to watch the dashboard react
 just destroy             # delete the environment, the bootstrap stays
-just check-destroyed     # prints nothing if the state is empty and no EC2 instance, NAT gateway, load balancer or RDS is left
+just check-destroyed     # prints nothing if the state is empty and no EC2 instance, NAT gateway, load balancer, RDS or cache is left
 just destroy-bootstrap   # optional: also delete the state bucket, ECR and the SNS topic (runs destroy first)
 ```
+
+Once per account, before the first apply, an admin has to do two things. The Terraform user needs ElastiCache permissions. And ElastiCache's service-linked role must exist, which the Terraform user can't create (it can only make `phishing-detector-*` roles): `aws iam create-service-linked-role --aws-service-name elasticache.amazonaws.com`.
 
 A new version is commit → `just push` → `just apply`: the newest image is deployed and an instance refresh starts 2 new instances and removes the old 2 once the new ones are healthy, so capacity never drops. That's the only time 4 run (the ASG's max); otherwise it's always 2.
 
 ## AWS decisions
 
-Where AWS has a managed feature, it's used instead of building one: ALB health checks and the ASG replace failed instances, RDS makes the DB password and keeps it in Secrets Manager, Session Manager replaces SSH and a bastion, and CloudWatch with SNS does the monitoring and alerts.
+Where AWS has a managed feature, it's used instead of building one: ALB health checks and the ASG replace failed instances, RDS makes the DB password and keeps it in Secrets Manager, Session Manager replaces SSH and a bastion, ElastiCache is the cache both instances share, and CloudWatch with SNS does the monitoring and alerts.
 
 | Aspect | What's built | Production next step |
 |---|---|---|
-| **Availability** | ALB over 3 AZs, 2 instances in different AZs, stateless app, `/health` doesn't touch the DB | One NAT per AZ, Multi-AZ RDS |
-| **Reliability** | ASG with ELB health checks replaces failed instances; scans still work if the DB is down (`history_saved: false`); rolling deploys that launch the new instances first; state in S3 (versioned, locked) | Longer backups; applies from CI |
+| **Availability** | ALB over 3 AZs, 2 instances in different AZs, stateless app, `/health` doesn't touch the DB; one cache node, because the app works without it | One NAT per AZ, Multi-AZ RDS, a cache replica in another AZ |
+| **Reliability** | ASG with ELB health checks replaces failed instances; scans still work if the DB is down (`history_saved: false`) or the cache is down (`cached: false`); rolling deploys that launch the new instances first; state in S3 (versioned, locked) | Longer backups; applies from CI |
 | **Permissions** | Instance role: SSM, CloudWatch agent, ECR read, and reading only the one DB secret. Terraform user (made by hand in the account, not in Terraform): CLI only, IAM limited to `phishing-detector-*` roles | Permissions boundary, short-lived credentials, a separate DB user |
-| **Security** | Instances and RDS in private subnets with no public IPs; each security group only accepts the layer in front; no SSH (Session Manager); IMDSv2; encrypted disks and DB; DB password made by RDS and kept in Secrets Manager; TLS to RDS; non-root container; 5 MB upload limit; no secrets in Git (`*.tfvars`, Terraform state and `.env` are git-ignored, only `terraform.tfvars.example` is committed) | HTTPS with a domain + ACM, WAF |
+| **Security** | Instances, RDS and the cache in private subnets with no public IPs; each security group only accepts the layer in front; no SSH (Session Manager); IMDSv2; encrypted disks, DB and cache; DB password made by RDS and kept in Secrets Manager; TLS to RDS and the cache; the cache keeps reports for an hour, never the email; non-root container; 5 MB upload limit; no secrets in Git (`*.tfvars`, Terraform state and `.env` are git-ignored, only `terraform.tfvars.example` is committed) | HTTPS with a domain + ACM, WAF, a login for the cache (an ElastiCache user with IAM auth) |
 
 A missing DB setting stops the app at startup, so a broken deploy never gets healthy and the old instances keep serving. A DB outage only degrades: scans keep working and the page says they weren't saved, the history returns 500, and the `db-errors` alarm fires within 5 minutes.
 
@@ -175,6 +187,7 @@ All in CloudWatch, built by Terraform in `infra/monitoring.tf`. The dashboard (`
 | Requests to the load balancer? | Requests per minute, total and per instance | |
 | Succeeding or failing? | 2XX / 4XX / 5XX share, 5XX % in the time range | `5xx-rate`: over 5% of requests in 2 of 3 min. `db-errors`: the app couldn't reach the database |
 | Is it fast? | Response time p50 / p95 / p99, and per endpoint | `latency-p95`: over 1 s in 3 of 5 min |
+| Is the cache helping? | Cache hits (the same email again) and misses (a new one) per minute | None: the app works without the cache, and `cache unavailable` warnings show in Errors and warnings |
 | App logs? | Errors and warnings, latest logs, scans by verdict and per instance | |
 
 Why the alarms look like this:
@@ -195,12 +208,13 @@ If the site is down: dashboard → target group health reason → Session Manage
 - **Finding the slow part.** Response time p95 and p99 (the average hides the slow requests); time per endpoint from the request log lines (ALB metrics aren't split by path); CPU and requests per instance.
 - **Per instance.** 2 uvicorn workers, uploads capped at 5 MB. A `t3.micro` has a 10% CPU baseline and spends CPU credits above it. It runs in unlimited mode (the default), so it isn't throttled, but long busy periods cost extra.
 - **Database.** If it can't be reached, a scan still answers, just slower: at most two database calls, each gives up after 3 s.
-- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. In the rehearsal, about 4,000 scans a minute had a p95 of about 70 ms, with the busiest instance at about 30% CPU.
-- **Next steps:** an index on `scans (sender_domain, verdict)` for the History lookup, and ElastiCache to cache reports of repeated emails.
+- **Cache.** A phishing campaign sends the same email to many people. ElastiCache (Valkey, one `cache.t4g.micro`) keeps each email's report for an hour, shared by all instances, so only the first scan runs the checks. Later scans only add the History lookup. If the cache is down, a scan waits at most 0.4 s more (two 0.2 s timeouts, no retries), which stays under the 1 s latency alarm.
+- **Load test.** `just load` sends 2 minutes of scans and counts the status codes. In the rehearsal before the cache, about 4,000 scans a minute had a p95 of about 70 ms, with the busiest instance at about 30% CPU. It sends the same email every time, so with the cache nearly every scan is a hit.
+- **Next step:** an index on `scans (sender_domain, verdict)` for the History lookup.
 
 ## Cost
 
-Small instances: 2 × `t3.micro` and a `db.t4g.micro` RDS (20 GB gp3, 1-day backups). About $3 a day with everything up (the NAT gateway and ALB are most of it). There's an AWS Budgets alert (set up in the account, not in Terraform), and everything is destroyed when idle. RDS skips its final snapshot, so `just destroy` leaves only the bootstrap: the state bucket and the ECR images cost a few cents a month, and `just destroy-bootstrap` removes them too.
+Small instances: 2 × `t3.micro`, a `db.t4g.micro` RDS (20 GB gp3, 1-day backups) and a `cache.t4g.micro` ElastiCache node (about $0.4 a day). About $3.5 a day with everything up (the NAT gateway and ALB are most of it). There's an AWS Budgets alert (set up in the account, not in Terraform), and everything is destroyed when idle. RDS skips its final snapshot, so `just destroy` leaves only the bootstrap: the state bucket and the ECR images cost a few cents a month, and `just destroy-bootstrap` removes them too.
 
 ## Assumptions and limitations
 
@@ -211,7 +225,7 @@ Small instances: 2 × `t3.micro` and a `db.t4g.micro` RDS (20 GB gp3, 1-day back
 - SPF/DKIM/DMARC pass ≠ safe: an attacker can set all three up on a lookalike domain.
 - Some legitimate domains use non-English letters, such as Hebrew domains ending in `.ישראל`. They get the punycode finding too, which is why it's 20 points and not an automatic verdict.
 - Attachments are judged by name and declared type, not by their bytes. Archives aren't opened.
-- There's one NAT gateway and single-AZ RDS (see the table above).
+- There's one NAT gateway, single-AZ RDS and one cache node (see the table above).
 
 ## Rehearsal results
 

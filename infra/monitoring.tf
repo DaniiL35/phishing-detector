@@ -13,6 +13,8 @@ locals {
   tg     = aws_lb_target_group.app.arn_suffix
   asg    = aws_autoscaling_group.app.name
   notify = [data.aws_sns_topic.alerts.arn]
+  # phishing-detector-001
+  cache = tolist(aws_elasticache_replication_group.main.member_clusters)[0]
 
   logs          = "SOURCE '${aws_cloudwatch_log_group.app.name}'"
   parse_scan    = "${local.logs} | parse @message \"verdict=* score=* served_by=* (*)\" as verdict, score, instance, az | filter ispresent(verdict)"
@@ -382,6 +384,23 @@ resource "aws_cloudwatch_dashboard" "main" {
           region = local.region
           view   = "bar"
           query  = "${local.parse_scan} | stats count(*) as scans by instance"
+        }
+      },
+      # hits are repeated emails, misses new ones
+      {
+        type   = "metric"
+        width  = 24
+        height = 6
+        properties = {
+          title  = "Cache hits and misses per minute"
+          region = local.region
+          view   = "timeSeries"
+          stat   = "Sum"
+          period = 60
+          metrics = [
+            ["AWS/ElastiCache", "CacheHits", "CacheClusterId", local.cache, { label = "Hits (same email again)", color = "#2ca02c" }],
+            ["AWS/ElastiCache", "CacheMisses", "CacheClusterId", local.cache, { label = "Misses (new email)", color = "#ff7f0e" }],
+          ]
         }
       },
       # latest app logs, one stream per instance

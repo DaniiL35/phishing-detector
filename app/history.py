@@ -1,11 +1,16 @@
+import hashlib
 import json
 import logging
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 import boto3
+import redis
 import sqlalchemy as sa
 from botocore.exceptions import BotoCoreError, ClientError
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from detector import registered_domain
@@ -13,6 +18,15 @@ from detector import registered_domain
 # database or Secrets Manager can't be reached
 DB_ERRORS = (SQLAlchemyError, BotoCoreError, ClientError)
 log = logging.getLogger("phishing-detector")
+
+# in the cache key, so changed rules never serve old reports
+RULES = hashlib.sha256(
+    b"".join(
+        (Path(__file__).parent / name).read_bytes()
+        for name in ("detector.py", "parser.py")
+    )
+).hexdigest()[:12]
+CACHE_SECONDS = 3600
 
 metadata = sa.MetaData()
 
@@ -30,6 +44,7 @@ scans = sa.Table(
 )
 
 _engine = None
+_cache = None
 
 
 def check_config():
@@ -139,3 +154,49 @@ def load_history(limit=20):
         if row["scanned_at"].tzinfo is None:
             row["scanned_at"] = row["scanned_at"].replace(tzinfo=timezone.utc)
     return rows
+
+
+# --- Cache ---
+
+
+def get_cache():
+    """Connect once, or None without CACHE_URL."""
+    global _cache
+    if _cache is None and os.environ.get("CACHE_URL"):
+        _cache = redis.Redis.from_url(
+            os.environ["CACHE_URL"],
+            # short timeouts, no retries: a dead cache adds at most 0.4 s per scan
+            socket_connect_timeout=0.2,
+            socket_timeout=0.2,
+            retry=Retry(NoBackoff(), 0),
+            decode_responses=True,
+        )
+    return _cache
+
+
+def cache_key(data):
+    return f"report:{RULES}:{hashlib.sha256(data).hexdigest()}"
+
+
+def cached_report(data):
+    """The cached content_report, or None."""
+    cache = get_cache()
+    if cache is None:
+        return None
+    try:
+        value = cache.get(cache_key(data))
+    except redis.RedisError as e:
+        log.warning("cache unavailable: %s", e)
+        return None
+    return json.loads(value) if value else None
+
+
+def cache_report(data, content):
+    """Cache content_report for an hour."""
+    cache = get_cache()
+    if cache is None:
+        return
+    try:
+        cache.set(cache_key(data), json.dumps(content), ex=CACHE_SECONDS)
+    except redis.RedisError as e:
+        log.warning("cache unavailable: %s", e)

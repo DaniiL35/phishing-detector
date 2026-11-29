@@ -90,6 +90,7 @@ resource "aws_launch_template" "app" {
     db_host       = aws_db_instance.main.address
     db_name       = aws_db_instance.main.db_name
     db_secret_arn = aws_db_instance.main.master_user_secret[0].secret_arn
+    cache_host    = aws_elasticache_replication_group.main.primary_endpoint_address
   }))
 
   tag_specifications {

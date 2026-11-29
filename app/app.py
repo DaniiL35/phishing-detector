@@ -7,8 +7,16 @@ from typing import Annotated
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
-from detector import analyze
-from history import DB_ERRORS, check_config, count_flagged, load_history, save_scan
+from detector import content_report, finish_report
+from history import (
+    DB_ERRORS,
+    cache_report,
+    cached_report,
+    check_config,
+    count_flagged,
+    load_history,
+    save_scan,
+)
 from parser import parse_email_bytes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -76,9 +84,16 @@ def scan(file: UploadFile | None = None, text: Annotated[str | None, Form()] = N
     if not data.strip():
         raise HTTPException(400, "The email is empty")
 
-    # runs before save_scan, so only earlier scans are counted
-    report = analyze(parse_email_bytes(data), history=count_flagged)
+    # a repeated email is only checked once
+    content = cached_report(data)
+    cached = content is not None
+    if not cached:
+        content = content_report(parse_email_bytes(data))
+        cache_report(data, content)
+    # history is never cached; runs before save_scan so only earlier scans count
+    report = finish_report(content, history=count_flagged)
     report["served_by"] = SERVED_BY
+    report["cached"] = cached
     try:
         save_scan(report, source, SERVED_BY)
         report["history_saved"] = True

@@ -69,3 +69,17 @@ resource "aws_security_group" "db" {
     security_groups = [aws_security_group.app.id]
   }
 }
+
+resource "aws_security_group" "cache" {
+  name        = "${local.name}-cache"
+  description = "Cache: Valkey from the app instances only"
+  vpc_id      = module.vpc.vpc_id
+
+  ingress {
+    description     = "Valkey from the app instances"
+    from_port       = 6379
+    to_port         = 6379
+    protocol        = "tcp"
+    security_groups = [aws_security_group.app.id]
+  }
+}

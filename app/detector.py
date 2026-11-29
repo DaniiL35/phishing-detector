@@ -464,8 +464,8 @@ def merge_findings(findings):
     return list(merged.values())
 
 
-def analyze(email, history=None):
-    """Run every check and build the report."""
+def content_report(email):
+    """Every check except History (the app caches this)."""
     findings = merge_findings(
         check_links(email)
         + check_sender(email)
@@ -475,20 +475,35 @@ def analyze(email, history=None):
         + check_wording(email)
         + check_attachments(email)
     )
-    # history only adds to other signs, so a clean email from gmail.com
-    # (or with a faked From) isn't flagged just because of earlier scans
+    return {
+        "findings": findings,
+        "subject": email["subject"],
+        "from_name": email["from_name"],
+        "from_domain": email["from_domain"],
+    }
+
+
+def finish_report(content, history=None):
+    """Add History, the score and the verdict."""
+    findings = list(content["findings"])
+
     if sum(f["points"] for f in findings) >= SUSPICIOUS_FROM:
-        findings += check_history(email, history)
+        findings += check_history(content, history)
     findings.sort(key=lambda f: (-f["points"], f["category"], f["indicator"]))
     score = min(sum(f["points"] for f in findings), 100)
     return {
         "score": score,
         "verdict": verdict_for(score),
         "findings": findings,
-        "subject": email["subject"],
-        "from_name": email["from_name"],
-        "from_domain": email["from_domain"],
+        "subject": content["subject"],
+        "from_name": content["from_name"],
+        "from_domain": content["from_domain"],
     }
+
+
+def analyze(email, history=None):
+    """Run every check and build the report."""
+    return finish_report(content_report(email), history)
 
 
 # --- CLI ---

@@ -1,5 +1,7 @@
 import os
+import time
 
+import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 
@@ -66,6 +68,29 @@ def test_scan_still_works_when_db_is_down(client, monkeypatch):
     res = scan_phish_01(client)
     assert res.status_code == 200
     assert res.json()["history_saved"] is False
+
+
+def test_same_email_comes_from_the_cache_but_history_is_fresh(client, monkeypatch):
+    monkeypatch.setattr(history, "_cache", fakeredis.FakeRedis(decode_responses=True))
+    first = scan_phish_01(client).json()
+    second = scan_phish_01(client).json()
+    assert (first["cached"], second["cached"]) == (False, True)
+    content = [f for f in second["findings"] if f["category"] != "History"]
+    assert content == first["findings"]
+    # history still comes from the database
+    found = [f["evidence"] for f in second["findings"] if f["category"] == "History"]
+    assert found == [["rneridianbank.com: flagged in 1 earlier scan(s)"]]
+
+
+def test_scan_still_works_when_cache_is_down(client, monkeypatch):
+    # nothing listens on port 1
+    monkeypatch.setenv("CACHE_URL", "redis://127.0.0.1:1")
+    monkeypatch.setattr(history, "_cache", None)
+    start = time.perf_counter()
+    res = scan_phish_01(client)
+    assert res.status_code == 200
+    assert res.json()["cached"] is False
+    assert time.perf_counter() - start < 1
 
 
 def test_missing_database_config_is_an_error(monkeypatch):
